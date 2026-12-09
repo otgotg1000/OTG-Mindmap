@@ -1,0 +1,6 @@
+{
+  "name": "OTG Mindmap",
+  "description": "Offline-first, browser-based professional mind mapping studio with infinite canvas, multiple auto-layouts, real-time outline sync, and client-side SVG/PNG/Markdown export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

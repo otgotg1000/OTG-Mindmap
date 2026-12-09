@@ -1,0 +1,123 @@
+# Role & Objective
+Act as a Principal Frontend Architect, Graphics/Canvas Engineer, and UI/UX Designer. Your task is to build a **professional-grade, offline-first, browser-based Mind Mapping web application**.
+The application name is OTG Mindmap.
+
+The software must run directly in any modern web browser with **zero backend servers and zero external runtime network dependencies** (100% offline-capable). It must feel as snappy, polished, and intuitive as desktop-class software (such as XMind, MindNode, or Figma/Excalidraw).
+
+---
+
+# 1. Core Architectural & Technical Constraints
+- **100% Offline & Zero External Dependencies:**
+  - Do NOT load external CDNs (no Google Fonts, no external Tailwind CDN, no FontAwesome CDN, no external JS libraries fetched at runtime).
+  - Use a clean, lightweight vanilla architecture (HTML5, modern CSS3, modular ES6+ JavaScript—or bundle cleanly with zero runtime bloat) so it works seamlessly both offline via a Service Worker (PWA) and locally.
+  - All icons must be crisp, custom **inline SVGs** (consistent 1.5px–2px stroke width, Lucide-style aesthetic).
+  - Use a refined system font stack (`-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif` and monospace fallback for code/shortcuts).
+- **Rendering Engine (Hybrid DOM + SVG Viewport):**
+  - Use a hardware-accelerated infinite canvas viewport (`transform: translate3d(x, y, 0) scale(z)`) containing:
+    1. An **SVG layer** for smooth cubic Bézier curved branches, cross-links/relationship arrows, and subtree boundary enclosures.
+    2. A **DOM layer** for nodes, enabling crisp sub-pixel typography, effortless inline rich-text editing, native accessibility, and dynamic CSS theming.
+- **State Management & History:**
+  - Implement an immutable command/snapshot-based state manager supporting **unlimited Undo / Redo** (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y`).
+  - Maintain strict separation between the Data Model (tree graph + viewport metadata), Layout Engine, and Renderer.
+
+---
+
+# 2. UI/UX & Visual Design System
+Design a **modern, minimalist, distraction-free interface** with generous negative space and floating HUD controls:
+- **Theme System (CSS Custom Properties):**
+  - **Dark Theme (Default):** Deep matte charcoal canvas (`#0E1015`), subtle dot-grid pattern (`#1E222B`), elevated floating panels (`#171A21` with subtle `1px solid rgba(255,255,255,0.08)` borders and subtle backdrop blur), crisp off-white primary text (`#F1F5F9`), muted secondary text (`#94A3B8`), and vibrant harmonious branch accent colors.
+  - **Light Theme (Alternative):** Clean soft alabaster canvas (`#F8FAFC`), subtle dot-grid (`#CBD5E1`), crisp white floating panels (`#FFFFFF` with soft diffused shadows and `1px solid rgba(15,23,42,0.08)` borders), slate-900 text (`#0F172A`).
+  - Instant, seamless theme toggle persisted in local preferences.
+- **Floating Minimalist HUD:**
+  - **Top-Left:** App brand/document switcher, editable map title, offline/auto-saved status pill.
+  - **Top-Center (Contextual Quick Bar):** Layout mode switcher, add node/relationship/boundary tools, search/command palette trigger, outline view toggle.
+  - **Top-Right:** Theme toggle (Dark/Light), Inspector drawer toggle, Export/Import menu, Keyboard Shortcuts help modal (`?`).
+  - **Bottom-Left:** Zoom controls (`-`, `% reset`, `+`), Fit-to-Screen button, Center Root button, Focus/Zen Mode toggle.
+  - **Bottom-Right:** Collapsible interactive **Mini-Map** showing viewport position relative to the entire mind map.
+  - **Right Slide-Over Inspector Panel (Collapsible):** Only appears when toggled or editing node properties (styling, colors, shapes, icons/emojis, notes, hyperlinks).
+
+---
+
+# 3. Professional Feature Requirements
+
+## A. Infinite Canvas & Precision Navigation
+- **Smooth Pan & Zoom:**
+  - Pan via Spacebar + Drag, Middle-mouse drag, Dragging empty canvas (when in pan mode), or Trackpad two-finger scroll.
+  - **Zoom-to-Cursor:** Scroll wheel / Ctrl+Scroll / Pinch-to-zoom must accurately zoom toward the exact cursor coordinates (implement proper screen-to-world coordinate math).
+  - Support Zoom limits (e.g., `15%` to `300%`) and smooth animated transitions for "Zoom to Fit" and "Center Selected Node".
+- **Selection:**
+  - Click to select a single node; `Shift+Click` or `Ctrl/Cmd+Click` for multi-select; click-and-drag marquee box selection on canvas.
+
+## B. Intelligent Layout Engine & Tree Manipulation
+- **Multiple Auto-Layout Algorithms:**
+  1. **Mind Map (Balanced Bidirectional):** Root at center, Level 1 branches evenly distributed left and right.
+  2. **Logic Chart (Right-facing or Left-facing tree):** Clean hierarchical expansion.
+  3. **Org Chart (Top-Down tree):** Ideal for hierarchies and workflows.
+- **Collision-Free Subtree Spacing:** Implement a proper recursive bounding-box/Reingold-Tilford-inspired layout calculator so sibling subtrees dynamically adjust height/width and **never overlap**, even when nodes have multi-line wrapped text or deep branches.
+- **Drag-and-Drop Reparenting & Reordering:**
+  - Drag any node onto another node to reparent it (preventing invalid circular drops onto its own descendants), displaying a real-time glowing drop preview / ghost Bézier connector.
+  - Reorder sibling priority via drag-and-drop or keyboard shortcuts (`Alt+Up` / `Alt+Down`).
+- **Branch Folding (Collapse / Expand):**
+  - Toggle button on parent nodes to collapse/expand descendants, displaying a clean pill badge showing the hidden descendant count (e.g., `+7`).
+
+## C. Rich Node Capabilities & Styling
+- **Node Editing:**
+  - Double-click, press `F2`, or start typing on a selected node to edit inline. `Shift+Enter` inserts a soft line break; `Enter` commits text.
+  - Support basic inline formatting or lightweight Markdown rendering inside nodes (bold, italic, inline code, clickable URLs).
+- **Visual Customization:**
+  - **Branch Color Inheritance:** Automatic rainbow/categorical branch coloring for Level 1 nodes inherited by children (with ability to override individual node colors).
+  - **Node Shapes:** Rounded Pill, Rectangle, Underline/Minimal, Diamond/Callout.
+  - **Branch Line Styles:** Smooth Tapered Bézier, Uniform Bézier, Step/Orthogonal.
+  - **Metadata & Annotations:**
+    - Built-in crisp **Status Badges / Tags / Emojis** (Priority 1–3, Progress ring/checkboxes, Flag, Idea, Star, Warning).
+    - **Rich Node Notes:** Attach longer markdown-formatted notes to any node (indicated by a subtle note icon on the node; clicking opens the note editor in the Inspector).
+    - **Hyperlinks:** Attach clickable URLs to nodes.
+- **Non-Hierarchical Visual Tools:**
+  - **Cross-Links (Relationships):** Draw dashed curved arrows with optional labels between any two unrelated nodes.
+  - **Subtree Boundaries:** Wrap a parent node and its subtree in a subtle tinted enclosure box with an optional summary label.
+
+## D. Keyboard-First Workflow (Power User Standard)
+Ensure full keyboard productivity with zero friction:
+- `Tab`: Create child node (and immediately focus for typing).
+- `Enter`: Create sibling node (when not actively editing text) / Commit text (when editing).
+- `Arrow Keys`: Spatial/logical navigation up, down, left, right across the tree.
+- `Space` or `F2`: Enter edit mode on selected node.
+- `Delete` / `Backspace`: Delete selected node(s) or edge (with Undo support).
+- `Ctrl/Cmd + /`: Collapse/Expand selected node branch.
+- `Ctrl/Cmd + F` or `Ctrl/Cmd + K`: Open Quick Search / Command Palette (instant fuzzy search across node titles & notes; selecting a result pans & highlights the node).
+- `Ctrl/Cmd + D`: Duplicate node/subtree.
+- `F11` or `Ctrl/Cmd + \`: Toggle Zen/Focus Mode (dims non-selected branches and hides side HUDs).
+
+## E. Dual-View Sync: Real-Time Outline / Markdown Panel
+- Include a toggleable **Outline View** sidebar that displays the entire mind map as an indented hierarchical list.
+- Edits, additions, reordering, and folding in the Outline View synchronize **bi-directionally in real time** with the visual mind map canvas.
+
+## F. Offline Storage, Multi-Document Workspace & Export/Import
+- **Auto-Save & Multi-Map Library (IndexedDB):**
+  - Automatically persist every change locally using **IndexedDB** (with `localStorage` fallback for lightweight settings).
+  - Include a lightweight "My Maps" dashboard/drawer to create, rename, duplicate, search, and delete multiple offline mind maps.
+- **Professional Export Engine (100% Client-Side):**
+  - **Native JSON (`.mind.json`):** Lossless export/import preserving all styling, positions, notes, cross-links, and theme metadata.
+  - **Markdown (`.md`):** Clean nested heading/bullet list export AND **Markdown Import** (paste or upload an indented `.md` file to instantly generate a structured mind map).
+  - **Crisp Vector SVG (`.svg`):** Self-contained SVG export with embedded styles and exact bounding box padding.
+  - **High-DPI PNG (`.png`):** Render to an offscreen high-resolution canvas (2x/3x Retina scale) with user option for Current Theme Background or Transparent Background.
+  - **Print / PDF:** Dedicated `@media print` styling so browser Print-to-PDF outputs a clean, borderless vector mind map without HUD overlays.
+
+---
+
+# 4. Quality, Edge-Case & Performance Standards
+- **60 FPS Responsiveness:** Throttle/batch DOM updates using `requestAnimationFrame` during pan, zoom, and drag operations. Never recalculate the entire DOM tree needlessly if only viewport transform changes.
+- **Coordinate Integrity:** Clicking, dragging, marquee selection, and zooming must remain mathematically exact at any zoom level and pan offset.
+- **Graceful UX Details:**
+  - Confirmation prompts or undoable toast notifications for destructive actions (e.g., deleting a large map).
+  - Friendly onboarding: On first launch, pre-load a visually stunning, interactive **"Welcome & Shortcuts Guide" sample mind map** demonstrating node shapes, colors, cross-links, notes, and boundaries so the user immediately sees the app's capabilities.
+  - Clean empty states and responsive feedback toasts (e.g., *"Exported high-res PNG"*, *"Copied Markdown to clipboard"*).
+
+---
+
+# 5. Output Instructions
+1. Briefly outline your chosen file/module architecture and layout algorithm strategy before writing code.
+2. Provide the complete, clean, well-commented, production-ready code. Ensure **no placeholders, no `// TODO` stubs, and no truncated functions**.
+3. If the solution spans multiple files (e.g., `index.html`, `styles.css`, `app.js`, `sw.js`, `manifest.json`), provide every file completely, OR provide a cleanly structured single-bundle / modular project with exact instructions on how to open and run it immediately offline in any browser.
+4. Include a short verification checklist confirming all keyboard shortcuts, layout modes, export formats, theme switching, and offline IndexedDB persistence are fully wired up.
+
