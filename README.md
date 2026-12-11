@@ -64,22 +64,6 @@ npm run build
 npm run build:gh-pages
 ```
 
-## Deploying to GitHub Pages
-
-This repository includes an automated GitHub Actions workflow at `.github/workflows/deploy-pages.yml`.
-
-1. Initialize and push this repository to GitHub (on the `main` branch):
-   ```bash
-   git init -b main
-   git add .
-   git commit -m "Initial commit: OTG Mindmap"
-   git remote add origin https://github.com/<your-username>/<your-repo>.git
-   git push -u origin main
-   ```
-2. On GitHub, open **Settings -> Pages**.
-3. Under **Build and deployment -> Source**, select **GitHub Actions**.
-4. The **Deploy to GitHub Pages** workflow will automatically test, build (`GITHUB_PAGES=true`), and publish `./dist` to your `https://<your-username>.github.io/<your-repo>/` URL.
-
 ## License
 
 This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](./LICENSE) file for full terms.
