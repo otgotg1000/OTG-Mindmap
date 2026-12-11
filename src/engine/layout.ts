@@ -3,6 +3,7 @@ import {
   LayoutBranch,
   LayoutDensity,
   LayoutResult,
+  LayoutSummaryBracket,
   LineStyle,
   MindMapDocument,
   MindNode,
@@ -10,6 +11,7 @@ import {
   PositionedNode,
 } from '../types/mindmap';
 import { countDescendants, resolveBranchColor } from './treeOps';
+import { stripMathSyntax } from './mathRender';
 
 const H_GAP = 56;
 const V_GAP = 18;
@@ -24,15 +26,20 @@ const BOUNDARY_PAD_Y = 16;
  */
 export function estimateNodeSize(node: MindNode, depth: number): NodeSize {
   const isRoot = depth === 0;
-  const maxWidth = isRoot ? 270 : 240;
-  const minWidth = isRoot ? 132 : 84;
-  const charWidth = isRoot ? 8.8 : 7.8;
+  const fontScale =
+    node.fontSize === 'lg' ? 1.18 : node.fontSize === 'sm' ? 0.9 : 1;
+  const maxWidth = (isRoot ? 270 : 240) * (fontScale > 1 ? 1.1 : 1);
+  const minWidth = (isRoot ? 132 : 84) * (fontScale < 1 ? 0.92 : 1);
+  const charWidth = (isRoot ? 8.8 : 7.8) * fontScale;
   const padX = isRoot ? 44 : 30;
   const padY = isRoot ? 24 : 16;
-  const lineHeight = isRoot ? 22 : 19;
+  const lineHeight = (isRoot ? 22 : 19) * fontScale;
 
-  // Strip lightweight markdown syntax when estimating rendered text width
-  const cleanText = (node.text || ' ').replace(/\*\*|\*|`/g, '');
+  // Strip lightweight markdown, LaTeX math wrappers & inline checklist syntax when estimating width
+  const hasCheckboxes = /^\s*(?:-\s*)?\[[ xX]\]\s+/m.test(node.text || '');
+  const cleanText = stripMathSyntax(
+    (node.text || ' ').replace(/^\s*(?:-\s*)?\[[ xX]\]\s+/gm, '')
+  ).replace(/\*\*|\*|`/g, '');
   const rawLines = cleanText.split('\n');
   let longestLinePx = 0;
   let totalWrappedLines = 0;
@@ -45,24 +52,26 @@ export function estimateNodeSize(node: MindNode, depth: number): NodeSize {
     totalWrappedLines += wraps;
   }
 
-  let extraBadgeWidth = 0;
+  let extraBadgeWidth = hasCheckboxes ? 22 : 0;
   if (node.emoji) extraBadgeWidth += 22;
   if (node.priority) extraBadgeWidth += 28;
   if (node.progress) extraBadgeWidth += 22;
   else if (node.childrenIds.length > 0) extraBadgeWidth += 34;
   if (node.marker) extraBadgeWidth += 20;
   if (node.notes?.trim()) extraBadgeWidth += 18;
+  if (node.audioNote) extraBadgeWidth += 18;
   if (node.hyperlink?.trim()) extraBadgeWidth += 18;
+  if (node.linkedMapId) extraBadgeWidth += 18;
 
   const width = Math.max(
     minWidth,
-    Math.min(maxWidth + 40, Math.ceil(longestLinePx + padX + extraBadgeWidth))
+    Math.min(maxWidth + 44, Math.ceil(longestLinePx + padX + extraBadgeWidth))
   );
-  let height = Math.max(isRoot ? 48 : 36, totalWrappedLines * lineHeight + padY);
+  let height = Math.max(isRoot ? 48 : 36, Math.ceil(totalWrappedLines * lineHeight + padY));
   if (node.image) {
     height += 116;
   }
-  if (node.tags && node.tags.length > 0) {
+  if ((node.tags && node.tags.length > 0) || node.dueDate) {
     height += 18;
   }
   if (node.shape === 'diamond') {
@@ -209,6 +218,7 @@ export function computeMindMapLayout(
       orderedNodeIds: [],
       branches: [],
       boundaries: [],
+      summaryBrackets: [],
       bounds: { minX: -200, minY: -200, maxX: 200, maxY: 200, width: 400, height: 400 },
     };
   }
@@ -466,6 +476,204 @@ export function computeMindMapLayout(
       );
       cursorY += ch + vGap;
     });
+  } else if (doc.layoutMode === 'fishbone') {
+    // Ishikawa / Fishbone layout: Root on right head, central spine extending left,
+    // alternating diagonal ribs above and below with collision-free horizontal sub-ribs.
+    const rootRightX = rootPos.x;
+    const spineRootColor = resolveBranchColor(doc, root.id);
+
+    const measureSubtreeMaxWidth = (nodeId: string, depth: number): number => {
+      const n = doc.nodes[nodeId];
+      if (!n) return 0;
+      const sz = getNodeSize(n, depth, measuredSizes);
+      if (n.collapsed || n.childrenIds.length === 0) return sz.width;
+      let maxChildW = 0;
+      for (const cid of n.childrenIds) {
+        maxChildW = Math.max(maxChildW, measureSubtreeMaxWidth(cid, depth + 1));
+      }
+      return sz.width + hGap + maxChildW;
+    };
+
+    const topIds: string[] = [];
+    const bottomIds: string[] = [];
+    root.childrenIds.forEach((cid, idx) => {
+      if (idx % 2 === 0) topIds.push(cid);
+      else bottomIds.push(cid);
+    });
+
+    const pairCount = Math.max(topIds.length, bottomIds.length);
+    const spineClearance = Math.round(44 * gapScale);
+    const ribSlantRatio = 0.28; // horizontal slant offset per Y unit
+    let spineCursorX = rootRightX - Math.round(64 * gapScale);
+    let minSpineAttachX = rootRightX;
+
+    const placeFishboneRib = (
+      catId: string,
+      dir: -1 | 1,
+      attachX: number
+    ): number => {
+      const catNode = doc.nodes[catId];
+      if (!catNode) return 0;
+      const catSize = getNodeSize(catNode, 1, measuredSizes);
+      const branchColor = resolveBranchColor(doc, catId);
+
+      // Measure Level-2+ children stack height and width
+      const childHeights = !catNode.collapsed
+        ? catNode.childrenIds.map((cid) => measureSubtreeHeight(cid, 2))
+        : [];
+      const childStackH =
+        childHeights.length > 0
+          ? childHeights.reduce((a, b) => a + b, 0) +
+            vGap * Math.max(0, childHeights.length - 1)
+          : 0;
+      const maxChildSpanW =
+        !catNode.collapsed && catNode.childrenIds.length > 0
+          ? Math.max(
+              ...catNode.childrenIds.map((cid) => measureSubtreeMaxWidth(cid, 2))
+            )
+          : 0;
+
+      const innerSpanH = Math.max(Math.round(52 * gapScale), childStackH + 20);
+      const totalRibY = spineClearance + innerSpanH + catSize.height / 2;
+      const ribRunX = Math.max(44, Math.round(totalRibY * ribSlantRatio));
+
+      const catCx = attachX - ribRunX;
+      const catCy = dir * totalRibY;
+      const catX = catCx - catSize.width / 2;
+      const catY = catCy - catSize.height / 2;
+
+      const catPos: PositionedNode = {
+        node: catNode,
+        x: catX,
+        y: catY,
+        cx: catCx,
+        cy: catCy,
+        width: catSize.width,
+        height: catSize.height,
+        depth: 1,
+        side: 'right',
+        branchColor,
+        hiddenDescendantCount: catNode.collapsed
+          ? countDescendants(doc.nodes, catNode.id)
+          : 0,
+      };
+      positionedNodes[catNode.id] = catPos;
+      orderedNodeIds.push(catNode.id);
+
+      const catAnchorY = dir === -1 ? catY + catSize.height : catY;
+      const ribPathD = `M ${attachX} 0 L ${catCx} ${catAnchorY}`;
+      branches.push({
+        id: `${rootPos.node.id}->${catNode.id}`,
+        fromId: rootPos.node.id,
+        toId: catNode.id,
+        color: branchColor,
+        depth: 1,
+        pathD: ribPathD,
+        isTapered: false,
+      });
+
+      let leftmostX = catX;
+      let rightmostX = catX + catSize.width;
+
+      if (!catNode.collapsed && catNode.childrenIds.length > 0) {
+        let cursorY =
+          dir === -1
+            ? -(spineClearance + childStackH)
+            : spineClearance;
+        const slopeDxPerDy = (catCx - attachX) / (catAnchorY || dir);
+
+        catNode.childrenIds.forEach((cid, i) => {
+          const ch = childHeights[i];
+          const childCy = cursorY + ch / 2;
+          const ribXAtChildY = attachX + childCy * slopeDxPerDy;
+          const edgeX = ribXAtChildY + Math.round(24 * gapScale);
+
+          // Draw horizontal connector tick from diagonal rib to child node
+          const childNode = doc.nodes[cid];
+          if (childNode) {
+            const cSize = getNodeSize(childNode, 2, measuredSizes);
+            const dummyParent: PositionedNode = {
+              ...catPos,
+              x: ribXAtChildY,
+              y: childCy - cSize.height / 2,
+              cx: ribXAtChildY,
+              cy: childCy,
+              width: 0,
+              height: cSize.height,
+            };
+            placeHorizontalSubtree(cid, 2, 'right', edgeX, childCy, dummyParent);
+            const placedChild = positionedNodes[cid];
+            if (placedChild) {
+              // Ensure exact straight rib-to-child tick replaces curved dummy path
+              const lastBr = branches[branches.length - 1];
+              if (lastBr && lastBr.toId === cid) {
+                lastBr.fromId = catNode.id;
+                lastBr.pathD = `M ${ribXAtChildY} ${childCy} L ${placedChild.x} ${childCy}`;
+                lastBr.isTapered = false;
+              }
+            }
+          }
+          cursorY += ch + vGap;
+        });
+
+        rightmostX = Math.max(
+          rightmostX,
+          attachX + Math.round(24 * gapScale) + maxChildSpanW
+        );
+      }
+
+      const spanUsed = Math.max(
+        catSize.width + ribRunX,
+        rightmostX - leftmostX + 24
+      );
+      return spanUsed;
+    };
+
+    for (let col = 0; col < pairCount; col++) {
+      const topId = topIds[col];
+      const botId = bottomIds[col];
+      const topSpanW = topId
+        ? Math.max(
+            measureSubtreeMaxWidth(topId, 1),
+            getNodeSize(doc.nodes[topId], 1, measuredSizes).width + 64
+          )
+        : 0;
+      const botSpanW = botId
+        ? Math.max(
+            measureSubtreeMaxWidth(botId, 1),
+            getNodeSize(doc.nodes[botId], 1, measuredSizes).width + 64
+          )
+        : 0;
+
+      // Reserve clear horizontal column band so ribs and sub-branches never collide
+      const colSpan = Math.max(topSpanW, botSpanW, Math.round(180 * gapScale));
+      const topAttachX = spineCursorX - Math.round(colSpan * 0.35);
+      const botAttachX = topId ? topAttachX - Math.round(26 * gapScale) : topAttachX;
+
+      if (topId) {
+        placeFishboneRib(topId, -1, topAttachX);
+        minSpineAttachX = Math.min(minSpineAttachX, topAttachX);
+      }
+      if (botId) {
+        placeFishboneRib(botId, 1, botAttachX);
+        minSpineAttachX = Math.min(minSpineAttachX, botAttachX);
+      }
+
+      spineCursorX -= colSpan + Math.round(48 * gapScale);
+    }
+
+    if (root.childrenIds.length > 0) {
+      const spineStartX = minSpineAttachX - 42;
+      branches.unshift({
+        id: `fishbone-spine-${root.id}`,
+        fromId: root.id,
+        toId: root.id,
+        color: spineRootColor,
+        depth: 1,
+        pathD: `M ${spineStartX} 0 L ${rootPos.x} 0`,
+        isTapered: false,
+      });
+    }
   } else {
     // Balanced bidirectional Mind Map
     const rightIds: string[] = [];
@@ -515,6 +723,60 @@ export function computeMindMapLayout(
     placeSide(leftIds, 'left');
   }
 
+  // Apply manual pinned offsets (dx/dy) and re-route connected branch curves smoothly
+  const movedNodeIds = new Set<string>();
+  for (const id of orderedNodeIds) {
+    const p = positionedNodes[id];
+    if (!p) continue;
+    const dx = p.node.dx || 0;
+    const dy = p.node.dy || 0;
+    if (dx !== 0 || dy !== 0) {
+      p.x += dx;
+      p.y += dy;
+      p.cx += dx;
+      p.cy += dy;
+      movedNodeIds.add(id);
+    }
+  }
+
+  if (movedNodeIds.size > 0) {
+    for (const br of branches) {
+      if (
+        !movedNodeIds.has(br.fromId) &&
+        !movedNodeIds.has(br.toId)
+      ) {
+        continue;
+      }
+      const fromPos = positionedNodes[br.fromId];
+      const toPos = positionedNodes[br.toId];
+      if (!fromPos || !toPos || br.fromId === br.toId) continue;
+
+      if (doc.layoutMode === 'org') {
+        const res = buildOrgBranchPath(fromPos, toPos, doc.lineStyle);
+        br.pathD = res.pathD;
+        br.isTapered = res.isTapered;
+      } else if (doc.layoutMode === 'fishbone') {
+        const sx = fromPos.cx;
+        const sy = fromPos.cy;
+        const ex = toPos.cx > fromPos.cx ? toPos.x : toPos.x + toPos.width;
+        const ey = toPos.cy;
+        br.pathD = `M ${sx} ${sy} L ${ex} ${ey}`;
+        br.isTapered = false;
+      } else {
+        const branchSide: 'left' | 'right' =
+          toPos.cx < fromPos.cx ? 'left' : 'right';
+        const res = buildHorizontalBranchPath(
+          fromPos,
+          toPos,
+          branchSide,
+          doc.lineStyle
+        );
+        br.pathD = res.pathD;
+        br.isTapered = res.isTapered;
+      }
+    }
+  }
+
   // Compute Subtree Boundaries for visible nodes with boundary.enabled
   const collectVisibleSubtree = (nodeId: string, out: PositionedNode[]) => {
     const p = positionedNodes[nodeId];
@@ -559,7 +821,63 @@ export function computeMindMapLayout(
     });
   }
 
-  // Compute global bounds across positioned nodes and boundaries
+  // Compute Summary Brackets ({ grouping) for consecutive siblings
+  const summaryBrackets: LayoutSummaryBracket[] = [];
+  if (doc.layoutMode !== 'org' && doc.layoutMode !== 'fishbone') {
+    for (const sb of doc.summaryBrackets || []) {
+      const parentPos = positionedNodes[sb.parentId];
+      if (!parentPos || parentPos.node.collapsed) continue;
+      const slice = parentPos.node.childrenIds.slice(
+        sb.startIndex,
+        sb.endIndex + 1
+      );
+      if (slice.length === 0) continue;
+
+      const sub: PositionedNode[] = [];
+      for (const cid of slice) {
+        collectVisibleSubtree(cid, sub);
+      }
+      if (sub.length === 0) continue;
+
+      const firstPlaced = positionedNodes[slice[0]];
+      const side: 'left' | 'right' =
+        firstPlaced?.side === 'left' ? 'left' : 'right';
+      const sameSideSub = sub.filter((sp) =>
+        side === 'left' ? sp.side === 'left' : sp.side !== 'left'
+      );
+      const targetNodes = sameSideSub.length > 0 ? sameSideSub : sub;
+
+      let sMinX = Infinity;
+      let sMaxX = -Infinity;
+      let sMinY = Infinity;
+      let sMaxY = -Infinity;
+      for (const sp of targetNodes) {
+        sMinX = Math.min(sMinX, sp.x);
+        sMaxX = Math.max(sMaxX, sp.x + sp.width);
+        sMinY = Math.min(sMinY, sp.y);
+        sMaxY = Math.max(sMaxY, sp.y + sp.height);
+      }
+
+      const anchorX = side === 'left' ? sMinX - 16 : sMaxX + 16;
+      const labelX = side === 'left' ? anchorX - 18 : anchorX + 18;
+      const topY = sMinY + 2;
+      const bottomY = sMaxY - 2;
+      summaryBrackets.push({
+        id: sb.id,
+        parentId: sb.parentId,
+        label: sb.label || 'Summary',
+        color: sb.color || firstPlaced?.branchColor || parentPos.branchColor,
+        side,
+        anchorX,
+        topY,
+        bottomY,
+        labelX,
+        labelY: (topY + bottomY) / 2,
+      });
+    }
+  }
+
+  // Compute global bounds across positioned nodes, boundaries, and summary brackets
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -577,6 +895,18 @@ export function computeMindMapLayout(
     maxX = Math.max(maxX, b.x + b.width);
     maxY = Math.max(maxY, b.y + b.height);
   }
+  for (const sb of summaryBrackets) {
+    const estW = Math.max(76, sb.label.length * 7.5 + 24);
+    if (sb.side === 'left') {
+      minX = Math.min(minX, sb.labelX - estW);
+      maxX = Math.max(maxX, sb.anchorX + 6);
+    } else {
+      minX = Math.min(minX, sb.anchorX - 6);
+      maxX = Math.max(maxX, sb.labelX + estW);
+    }
+    minY = Math.min(minY, sb.topY - 12);
+    maxY = Math.max(maxY, sb.bottomY + 12);
+  }
 
   if (!Number.isFinite(minX)) {
     minX = -200;
@@ -590,6 +920,7 @@ export function computeMindMapLayout(
     orderedNodeIds,
     branches,
     boundaries,
+    summaryBrackets,
     bounds: {
       minX,
       minY,

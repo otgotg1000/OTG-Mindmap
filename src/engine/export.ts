@@ -1,12 +1,20 @@
 import {
   LayoutResult,
+  LayoutSummaryBracket,
   MindMapDocument,
   MindNode,
   PositionedNode,
   ThemeMode,
 } from '../types/mindmap';
 import { getThemePreset, hexToRgba } from './colors';
-import { exportTasksToCsv, exportToMarkdown, exportToOpml } from './treeOps';
+import { encryptBackupPayload } from './crypto';
+import { buildSmoothSketchPath, stripMathSyntax } from './mathRender';
+import {
+  exportTasksToCsv,
+  exportToMarkdown,
+  exportToMermaid,
+  exportToOpml,
+} from './treeOps';
 
 function escapeXml(str: string): string {
   return str
@@ -64,6 +72,41 @@ export function exportWorkspaceBackup(maps: MindMapDocument[]): void {
   triggerDownload(blob, `otg-mindmap-backup-${dateStamp}.otg-backup.json`);
 }
 
+export async function exportEncryptedWorkspace(
+  maps: MindMapDocument[],
+  password: string,
+  titleHint = 'otg-mindmap'
+): Promise<void> {
+  const encrypted = await encryptBackupPayload(maps, password);
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const blob = new Blob([encrypted], {
+    type: 'application/json;charset=utf-8',
+  });
+  triggerDownload(blob, `${sanitizeFilename(titleHint)}-${dateStamp}.otg.enc`);
+}
+
+export function buildCurlyBracePath(
+  sb: Pick<LayoutSummaryBracket, 'anchorX' | 'topY' | 'bottomY' | 'side'>
+): string {
+  const dir = sb.side === 'left' ? -1 : 1;
+  const x0 = sb.anchorX;
+  const tipX = sb.anchorX + dir * 13;
+  const midX = sb.anchorX + dir * 6;
+  const y0 = sb.topY;
+  const y1 = sb.bottomY;
+  const midY = (y0 + y1) / 2;
+  const span = Math.max(12, y1 - y0);
+  const c = Math.min(18, span * 0.22);
+
+  return [
+    `M ${x0} ${y0}`,
+    `C ${midX} ${y0}, ${midX} ${y0 + c}, ${midX} ${midY - c}`,
+    `C ${midX} ${midY}, ${tipX} ${midY}, ${tipX} ${midY}`,
+    `C ${midX} ${midY}, ${midX} ${y1 - c}, ${midX} ${y1 - c}`,
+    `C ${midX} ${y1}, ${midX} ${y1}, ${x0} ${y1}`,
+  ].join(' ');
+}
+
 export function computeCrossLinkGeometry(
   from: PositionedNode,
   to: PositionedNode
@@ -113,10 +156,22 @@ export function buildStandaloneSvg(
   transparentBg = false
 ): { svg: string; width: number; height: number } {
   const pad = 48;
-  const minX = layout.bounds.minX - pad;
-  const minY = layout.bounds.minY - pad;
-  const width = Math.max(320, Math.ceil(layout.bounds.width + pad * 2));
-  const height = Math.max(240, Math.ceil(layout.bounds.height + pad * 2));
+  let boundMinX = layout.bounds.minX;
+  let boundMinY = layout.bounds.minY;
+  let boundMaxX = layout.bounds.maxX;
+  let boundMaxY = layout.bounds.maxY;
+  for (const sk of doc.sketches || []) {
+    for (const pt of sk.points) {
+      if (pt.x < boundMinX) boundMinX = pt.x;
+      if (pt.y < boundMinY) boundMinY = pt.y;
+      if (pt.x > boundMaxX) boundMaxX = pt.x;
+      if (pt.y > boundMaxY) boundMaxY = pt.y;
+    }
+  }
+  const minX = boundMinX - pad;
+  const minY = boundMinY - pad;
+  const width = Math.max(320, Math.ceil(boundMaxX - boundMinX + pad * 2));
+  const height = Math.max(240, Math.ceil(boundMaxY - boundMinY + pad * 2));
 
   const preset = getThemePreset(theme);
   const isDark = preset.isDark;
@@ -197,12 +252,44 @@ export function buildStandaloneSvg(
     }
   }
 
+  // Summary Brackets ({ grouping)
+  for (const sb of layout.summaryBrackets || []) {
+    const braceD = buildCurlyBracePath(sb);
+    parts.push(
+      `<path d="${braceD}" fill="none" stroke="${sb.color}" stroke-width="2" stroke-linecap="round" />`
+    );
+    const labelText = sb.label.trim() || 'Summary';
+    const boxW = Math.max(66, labelText.length * 7 + 18);
+    const boxX = sb.side === 'left' ? sb.labelX - boxW : sb.labelX;
+    parts.push(
+      `<rect x="${boxX}" y="${sb.labelY - 12}" width="${boxW}" height="24" rx="7" fill="${nodeBg}" stroke="${sb.color}" stroke-width="1.2" />`
+    );
+    parts.push(
+      `<text x="${boxX + boxW / 2}" y="${sb.labelY + 4}" text-anchor="middle" class="otg-text" font-size="11" font-weight="600" fill="${textPrimary}">${escapeXml(
+        labelText
+      )}</text>`
+    );
+  }
+
+  // Highlighter sketches behind nodes
+  for (const sk of doc.sketches || []) {
+    if (sk.tool !== 'highlighter') continue;
+    const d = buildSmoothSketchPath(sk.points);
+    if (!d) continue;
+    parts.push(
+      `<path d="${d}" fill="none" stroke="${escapeXml(sk.color)}" stroke-width="${sk.width}" stroke-opacity="${
+        sk.opacity ?? 0.35
+      }" stroke-linecap="round" stroke-linejoin="round" />`
+    );
+  }
+
   // Nodes
   for (const id of layout.orderedNodeIds) {
     const p = layout.positionedNodes[id];
     const isRoot = p.depth === 0;
     const shape = p.node.shape || (isRoot ? 'pill' : 'rect');
-    const fill = isRoot ? rootBg : nodeBg;
+    const isOutline = p.node.variant === 'outline' && !isRoot;
+    const fill = isRoot ? rootBg : isOutline ? hexToRgba(p.branchColor, 0.08) : nodeBg;
     const stroke = p.branchColor;
 
     if (shape === 'underline' && !isRoot) {
@@ -235,11 +322,13 @@ export function buildStandaloneSvg(
       );
     }
 
-    const fontSize = isRoot ? 15 : 13;
-    const lineHeight = isRoot ? 20 : 17;
-    const charW = isRoot ? 8.6 : 7.4;
+    const fontScale =
+      p.node.fontSize === 'lg' ? 1.16 : p.node.fontSize === 'sm' ? 0.88 : 1;
+    const fontSize = Math.round((isRoot ? 15 : 13) * fontScale);
+    const lineHeight = Math.round((isRoot ? 20 : 17) * fontScale);
+    const charW = (isRoot ? 8.6 : 7.4) * fontScale;
     const maxCharsPerLine = Math.max(10, Math.floor((p.width - 28) / charW));
-    const rawLines = (p.node.text || '')
+    const rawLines = stripMathSyntax(p.node.text || '')
       .replace(/\*\*|\*|`/g, '')
       .split('\n');
     const prefix = p.node.emoji ? `${p.node.emoji} ` : '';
@@ -312,6 +401,18 @@ export function buildStandaloneSvg(
         `<text x="${badgeX}" y="${p.cy + 3.5}" text-anchor="middle" class="otg-text" font-size="10" font-weight="700" fill="#0E1015">+${p.hiddenDescendantCount}</text>`
       );
     }
+  }
+
+  // Pen ink sketches above nodes
+  for (const sk of doc.sketches || []) {
+    if (sk.tool !== 'pen') continue;
+    const d = buildSmoothSketchPath(sk.points);
+    if (!d) continue;
+    parts.push(
+      `<path d="${d}" fill="none" stroke="${escapeXml(sk.color)}" stroke-width="${sk.width}" stroke-opacity="${
+        sk.opacity ?? 0.95
+      }" stroke-linecap="round" stroke-linejoin="round" />`
+    );
   }
 
   parts.push('</svg>');
@@ -424,6 +525,9 @@ export function buildStandaloneHtml(
     if (node.progress) {
       const label = node.progress === 'done' ? 'Done' : node.progress === 'todo' ? 'To Do' : `${node.progress}%`;
       badges.push(`<span class="badge prog">${escapeHtml(label)}</span>`);
+    }
+    if (node.dueDate) {
+      badges.push(`<span class="badge">Due ${escapeHtml(node.dueDate)}</span>`);
     }
     if (node.tags && node.tags.length > 0) {
       for (const t of node.tags) {
@@ -635,4 +739,231 @@ export function exportTasksAsCsvFile(doc: MindMapDocument): string {
   triggerDownload(blob, `${sanitizeFilename(doc.title)}-tasks.csv`);
   return csv;
 }
+
+export function exportMapAsMermaid(doc: MindMapDocument): string {
+  const mmd = exportToMermaid(doc);
+  const blob = new Blob([mmd], { type: 'text/plain;charset=utf-8' });
+  triggerDownload(blob, `${sanitizeFilename(doc.title)}.mmd`);
+  return mmd;
+}
+
+/**
+ * Generates a self-contained offline interactive HTML presentation deck.
+ * Supports ArrowLeft/ArrowRight/Space keyboard and button navigation across branches.
+ */
+export function buildPresentationDeckHtml(
+  doc: MindMapDocument,
+  theme: ThemeMode
+): string {
+  const preset = getThemePreset(theme);
+  const root = doc.nodes[doc.rootId];
+  const slides: {
+    id: string;
+    title: string;
+    breadcrumbs: string[];
+    bullets: string[];
+    notes?: string;
+    depth: number;
+  }[] = [];
+
+  if (root) {
+    const collectSlides = (node: MindNode, trail: string[], depth: number) => {
+      const title = node.text.replace(/\r?\n/g, ' ').trim() || 'Untitled';
+      const children = node.childrenIds
+        .map((cid) => doc.nodes[cid])
+        .filter((c): c is MindNode => Boolean(c));
+      if (depth === 0 || children.length > 0 || node.notes?.trim()) {
+        slides.push({
+          id: node.id,
+          title: `${node.emoji ? `${node.emoji} ` : ''}${title}`,
+          breadcrumbs: trail,
+          bullets: children.map(
+            (c) =>
+              `${c.emoji ? `${c.emoji} ` : ''}${c.text
+                .replace(/\r?\n/g, ' ')
+                .trim()}`
+          ),
+          notes: node.notes?.trim() || undefined,
+          depth,
+        });
+      }
+      for (const child of children) {
+        collectSlides(child, [...trail, title], depth + 1);
+      }
+    };
+    collectSlides(root, [], 0);
+  }
+
+  const slideMarkup = slides
+    .map((sl, idx) => {
+      const crumbs =
+        sl.breadcrumbs.length > 0
+          ? `<div class="crumbs">${sl.breadcrumbs
+              .map((c) => escapeHtml(c))
+              .join(' &rsaquo; ')}</div>`
+          : `<div class="crumbs">Overview</div>`;
+      const bulletsHtml =
+        sl.bullets.length > 0
+          ? `<ul class="bullets">${sl.bullets
+              .map((b) => `<li>${escapeHtml(b)}</li>`)
+              .join('')}</ul>`
+          : '';
+      const notesHtml = sl.notes
+        ? `<div class="notes">${formatSafeNotesHtml(sl.notes)}</div>`
+        : '';
+      return `<section class="slide${
+        idx === 0 ? ' active' : ''
+      }" data-idx="${idx}">
+        <div class="slide-inner">
+          ${crumbs}
+          <h1>${escapeHtml(sl.title)}</h1>
+          ${bulletsHtml}
+          ${notesHtml}
+        </div>
+      </section>`;
+    })
+    .join('\n');
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(doc.title)} — Slide Deck</title>
+  <style>
+    :root {
+      --bg: ${preset.isDark ? '#0b1120' : '#f8fafc'};
+      --card: ${preset.isDark ? '#1e293b' : '#ffffff'};
+      --text: ${preset.isDark ? '#f8fafc' : '#0f172a'};
+      --muted: ${preset.isDark ? '#94a3b8' : '#475569'};
+      --border: ${preset.isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.1)'};
+      --accent: ${preset.accent};
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      display: flex;
+      flex-direction: column;
+    }
+    main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 24px 88px;
+    }
+    .slide {
+      display: none;
+      width: 100%;
+      max-width: 900px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 44px 48px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.22);
+    }
+    .slide.active { display: block; }
+    .crumbs {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 12px;
+    }
+    h1 {
+      margin: 0 0 20px;
+      font-size: clamp(26px, 4vw, 40px);
+      line-height: 1.18;
+    }
+    .bullets {
+      margin: 0;
+      padding-left: 22px;
+      display: grid;
+      gap: 10px;
+      font-size: 18px;
+      line-height: 1.5;
+    }
+    .notes {
+      margin-top: 22px;
+      padding: 14px 18px;
+      border-radius: 12px;
+      background: ${preset.isDark ? 'rgba(15,23,42,0.5)' : '#f8fafc'};
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .nav {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 14px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.2);
+    }
+    .nav button {
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .nav button:hover { background: var(--border); }
+    .counter { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <main>
+    ${slideMarkup}
+  </main>
+  <nav class="nav" aria-label="Slide controls">
+    <button type="button" id="prevBtn">&larr; Prev</button>
+    <span class="counter" id="counter">1 / ${Math.max(1, slides.length)}</span>
+    <button type="button" id="nextBtn">Next &rarr;</button>
+  </nav>
+  <script>
+    (function () {
+      var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+      var counter = document.getElementById('counter');
+      var idx = 0;
+      function show(next) {
+        if (!slides.length) return;
+        idx = (next + slides.length) % slides.length;
+        slides.forEach(function (el, i) { el.classList.toggle('active', i === idx); });
+        if (counter) counter.textContent = (idx + 1) + ' / ' + slides.length;
+      }
+      document.getElementById('prevBtn').addEventListener('click', function () { show(idx - 1); });
+      document.getElementById('nextBtn').addEventListener('click', function () { show(idx + 1); });
+      window.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); show(idx + 1); }
+        else if (e.key === 'ArrowLeft') { e.preventDefault(); show(idx - 1); }
+      });
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+export function exportMapAsDeckHtml(
+  doc: MindMapDocument,
+  theme: ThemeMode
+): void {
+  const html = buildPresentationDeckHtml(doc, theme);
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  triggerDownload(blob, `${sanitizeFilename(doc.title)}-deck.html`);
+}
+
 

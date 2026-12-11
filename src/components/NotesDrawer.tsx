@@ -265,12 +265,12 @@ export const NotesDrawer: React.FC<NotesDrawerProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Rich Markdown Notes Editor"
-      className="no-print fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[2px]"
+      className="no-print fixed inset-0 z-50 flex items-end md:items-stretch justify-end bg-black/45 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl h-full hud-panel border-l border-[var(--border-panel)] flex flex-col">
+      <div className="w-full max-w-2xl h-[82vh] md:h-full max-md:rounded-t-2xl hud-panel border-t md:border-t-0 md:border-l border-[var(--border-panel)] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--border-panel)]">
           <div className="flex items-center gap-2 min-w-0">

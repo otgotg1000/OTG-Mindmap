@@ -1,8 +1,14 @@
-export type LayoutMode = 'mindmap' | 'logic-right' | 'logic-left' | 'org';
+export type LayoutMode = 'mindmap' | 'logic-right' | 'logic-left' | 'org' | 'fishbone';
 
 export type LineStyle = 'tapered' | 'bezier' | 'orthogonal';
 
 export type NodeShape = 'pill' | 'rect' | 'underline' | 'diamond';
+
+export type NodeSizeScale = 'sm' | 'md' | 'lg';
+
+export type NodeVisualVariant = 'filled' | 'outline';
+
+export type CanvasPattern = 'dots' | 'grid' | 'blank';
 
 export type PriorityLevel = 1 | 2 | 3;
 
@@ -20,7 +26,21 @@ export type ThemeMode =
 
 export type LayoutDensity = 'compact' | 'normal' | 'spacious';
 
-export type InteractionMode = 'select' | 'pan';
+export type InteractionMode = 'select' | 'move' | 'draw' | 'pan';
+
+export interface SketchPoint {
+  x: number;
+  y: number;
+}
+
+export interface SketchStroke {
+  id: string;
+  tool: 'pen' | 'highlighter';
+  color: string;
+  width: number;
+  opacity?: number;
+  points: SketchPoint[];
+}
 
 export interface MapFilterState {
   priority?: PriorityLevel;
@@ -38,19 +58,40 @@ export interface MindNode {
   linkedMapId?: string;
   tags?: string[];
   shape?: NodeShape;
+  fontSize?: NodeSizeScale;
+  variant?: NodeVisualVariant;
   color?: string; // Explicit override; otherwise inherits from Level 1 branch
   side?: 'left' | 'right'; // Optional explicit side hint for Level 1 in balanced mindmap
   collapsed?: boolean;
   priority?: PriorityLevel;
   progress?: ProgressState;
+  startDate?: string; // YYYY-MM-DD
+  dueDate?: string; // YYYY-MM-DD
   marker?: NodeMarker;
   emoji?: string;
   image?: string;
+  audioNote?: {
+    id: string;
+    durationSec: number;
+    mimeType: string;
+    createdAt: number;
+  };
+  dx?: number; // Manual horizontal offset on top of auto-layout
+  dy?: number; // Manual vertical offset on top of auto-layout
   boundary?: {
     enabled: boolean;
     label?: string;
     color?: string;
   };
+}
+
+export interface SummaryBracket {
+  id: string;
+  parentId: string;
+  startIndex: number;
+  endIndex: number;
+  label: string;
+  color?: string;
 }
 
 export interface StickyNote {
@@ -92,8 +133,12 @@ export interface MindMapDocument {
   rootId: string;
   nodes: Record<string, MindNode>;
   crossLinks: CrossLink[];
+  summaryBrackets?: SummaryBracket[];
   stickyNotes?: StickyNote[];
   inboxItems?: InboxItem[];
+  sketches?: SketchStroke[];
+  autoRollupProgress?: boolean;
+  autoNumbering?: boolean;
   locked?: boolean;
   viewport?: ViewportState;
 }
@@ -137,11 +182,25 @@ export interface LayoutBoundary {
   height: number;
 }
 
+export interface LayoutSummaryBracket {
+  id: string;
+  parentId: string;
+  label: string;
+  color: string;
+  side: 'left' | 'right' | 'down';
+  anchorX: number;
+  topY: number;
+  bottomY: number;
+  labelX: number;
+  labelY: number;
+}
+
 export interface LayoutResult {
   positionedNodes: Record<string, PositionedNode>;
   orderedNodeIds: string[];
   branches: LayoutBranch[];
   boundaries: LayoutBoundary[];
+  summaryBrackets?: LayoutSummaryBracket[];
   bounds: {
     minX: number;
     minY: number;
@@ -175,5 +234,16 @@ export interface CustomTemplate {
   description?: string;
   createdAt: number;
   doc: MindMapDocument;
+}
+
+export interface StylePreset {
+  id: string;
+  name: string;
+  shape?: NodeShape;
+  fontSize?: NodeSizeScale;
+  variant?: NodeVisualVariant;
+  color?: string;
+  isBuiltIn?: boolean;
+  createdAt: number;
 }
 

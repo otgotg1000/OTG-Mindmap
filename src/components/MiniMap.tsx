@@ -54,7 +54,7 @@ export const MiniMap: React.FC<MiniMapProps> = ({
   };
 
   return (
-    <div className="no-print fixed right-4 bottom-4 z-20 hud-panel rounded-xl overflow-hidden">
+    <div className="no-print hidden md:block fixed right-4 bottom-4 z-20 hud-panel rounded-xl overflow-hidden">
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border-panel)]">
         <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
           Mini-Map

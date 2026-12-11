@@ -6,30 +6,47 @@ import {
   addInboxItem,
   addNodeTag,
   addSiblingNode,
+  addSketchStroke,
   addStickyNote,
+  addSummaryBracket,
   applyStyleToBranch,
   applyStyleToSiblings,
   autoBalanceSides,
+  batchUpdateNodes,
+  buildFlashcardDeck,
+  buildHoistedDocument,
   buildPresentationSequence,
+  clearSketchStrokes,
   cloneSubtreeSnapshot,
   collapseToDepth,
   collectAllTags,
   collectKanbanTasks,
+  collectTimelineTasks,
   computeFilterMatchIds,
+  computeHierarchyNumbers,
   computeMapInsights,
+  computeNodeChecklistStats,
   computeNotesStats,
+  computeSnapshotDiff,
   computeSubtreeProgress,
   countDescendants,
+  countPinnedNodes,
   cycleNodeProgress,
   deleteInboxItem,
   deleteNodes,
   deleteStickyNote,
+  deleteSummaryBracket,
   duplicateSubtree,
   exportSubtreeAsIndentedText,
   exportTasksToCsv,
   exportToMarkdown,
+  exportToMermaid,
   exportToOpml,
   findAndReplaceInMap,
+  formatAudioDuration,
+  formatDueStatus,
+  getEffectiveNodeProgress,
+  groupNodesIntoParent,
   importFromMarkdown,
   importFromOpml,
   insertBulletListAsChildren,
@@ -43,16 +60,26 @@ import {
   removeNodeTag,
   reorderSibling,
   reparentNode,
+  resetAllNodeOffsets,
   sanitizeTemplateDoc,
   searchNodes,
   toggleCollapse,
   toggleMarkdownCheckboxAtLine,
+  toggleNodeTextCheckbox,
+  undoLastSketchStroke,
   updateNode,
   updateStickyNote,
   validateAndNormalizeDocument,
   validateWorkspaceBackup,
 } from './treeOps';
+import { buildPresentationDeckHtml, buildStandaloneSvg } from './export';
+import { computeMindMapLayout } from './layout';
 import { getThemePreset, THEME_PRESETS } from './colors';
+import {
+  decryptBackupPayload,
+  encryptBackupPayload,
+  isEncryptedBackupContent,
+} from './crypto';
 import { createSampleWelcomeMap } from './sampleMap';
 import { MINDMAP_TEMPLATES } from './templates';
 
@@ -419,10 +446,275 @@ test('OPML export and import roundtrip plus CSV task export escaping', () => {
   assert.match(tabNode!.notes || '', /Line 1/);
 
   const csv = exportTasksToCsv(doc);
-  assert.match(csv, /^Task,Branch Path,Status,Progress,Priority,Tags,Notes/m);
+  assert.match(csv, /^Task,Branch Path,Status,Progress,Priority,Start Date,Due Date,Tags,Notes/m);
   assert.match(csv, /"Ship ""MVP"" & QA"/);
   assert.match(csv, /,In Progress,50%,P1,/);
 });
 
+test('buildHoistedDocument isolates branch and computes breadcrumbs non-destructively', () => {
+  const doc = createSampleWelcomeMap();
+  const { doc: hoisted, breadcrumbs } = buildHoistedDocument(doc, 'n_kb');
+  assert.equal(hoisted.rootId, 'n_kb');
+  assert.equal(hoisted.nodes['n_kb'].parentId, null);
+  assert.equal(hoisted.nodes['n_root'], undefined);
+  assert.equal(breadcrumbs.length, 2);
+  assert.equal(breadcrumbs[0].id, 'n_root');
+  assert.equal(breadcrumbs[1].id, 'n_kb');
+});
 
+test('batchUpdateNodes and groupNodesIntoParent handle multi-selection cleanly without cycles', () => {
+  let doc = createSampleWelcomeMap();
+  const kbChildren = [...doc.nodes['n_kb'].childrenIds];
+  assert.ok(kbChildren.length >= 2);
+  const batchTargets = kbChildren.slice(0, 2);
+
+  doc = batchUpdateNodes(doc, batchTargets, { priority: 1, color: '#EC4899' });
+  assert.equal(doc.nodes[batchTargets[0]].priority, 1);
+  assert.equal(doc.nodes[batchTargets[1]].color, '#EC4899');
+
+  const { doc: grouped, newParentId } = groupNodesIntoParent(
+    doc,
+    [...batchTargets, 'n_kb'],
+    'Core Shortcuts'
+  );
+  assert.ok(newParentId);
+  // Since 'n_kb' is an ancestor of batchTargets, grouping avoids cycle by wrapping top-most candidate ('n_kb') cleanly
+  assert.equal(grouped.nodes[newParentId!].parentId, 'n_root');
+
+  const { doc: groupedSibs, newParentId: group2 } = groupNodesIntoParent(
+    doc,
+    batchTargets,
+    'Editing Trio'
+  );
+  assert.ok(group2);
+  assert.equal(groupedSibs.nodes[group2!].parentId, 'n_kb');
+  assert.deepEqual(groupedSibs.nodes[group2!].childrenIds, batchTargets);
+  assert.equal(groupedSibs.nodes[batchTargets[0]].parentId, group2);
+});
+
+test('summaryBrackets CRUD and deleteNodes pruning maintain valid ranges', () => {
+  let doc = createSampleWelcomeMap();
+  const children = doc.nodes['n_kb'].childrenIds;
+  const { doc: d1, bracketId } = addSummaryBracket(
+    doc,
+    'n_kb',
+    0,
+    Math.min(1, children.length - 1),
+    'Fast Input'
+  );
+  assert.ok(bracketId);
+  assert.equal(d1.summaryBrackets?.length, 1);
+  assert.equal(d1.summaryBrackets?.[0].label, 'Fast Input');
+
+  const d2 = deleteNodes(d1, [children[0]]).doc;
+  assert.ok(d2.summaryBrackets);
+  assert.ok(d2.summaryBrackets![0].endIndex <= d2.nodes['n_kb'].childrenIds.length - 1);
+
+  const d3 = deleteSummaryBracket(d2, bracketId!);
+  assert.equal(d3.summaryBrackets, undefined);
+});
+
+test('autoRollupProgress derives parent progress from descendant tasks', () => {
+  let doc = createSampleWelcomeMap();
+  doc = { ...doc, autoRollupProgress: true };
+  // All children of n_kb set to done -> parent rolls up to 'done'
+  for (const cid of doc.nodes['n_kb'].childrenIds) {
+    doc = updateNode(doc, cid, { progress: 'done' });
+  }
+  assert.equal(getEffectiveNodeProgress(doc, 'n_kb'), 'done');
+
+  doc = updateNode(doc, doc.nodes['n_kb'].childrenIds[0], { progress: 'todo' });
+  const effective = getEffectiveNodeProgress(doc, 'n_kb');
+  assert.notEqual(effective, 'done');
+  assert.ok(effective);
+});
+
+test('formatDueStatus and collectTimelineTasks classify and sort deadlines accurately', () => {
+  let doc = createSampleWelcomeMap();
+  doc = updateNode(doc, 'n_kb_tab', { startDate: '2026-05-01', dueDate: '2026-05-08', progress: '50' });
+  doc = updateNode(doc, 'n_kb_search', { dueDate: '2026-05-10', progress: 'todo' });
+  doc = updateNode(doc, 'n_exp_idb', { dueDate: '2026-05-15', progress: 'todo' });
+
+  const overdue = formatDueStatus('2026-05-08', '50', '2026-05-10');
+  assert.equal(overdue.tone, 'overdue');
+  assert.equal(overdue.label, '2d overdue');
+
+  const today = formatDueStatus('2026-05-10', 'todo', '2026-05-10');
+  assert.equal(today.tone, 'today');
+  assert.equal(today.label, 'Today');
+
+  const tasks = collectTimelineTasks(doc, '2026-05-10');
+  assert.equal(tasks[0].node.id, 'n_kb_tab');
+  assert.equal(tasks[0].bucket, 'overdue');
+  assert.equal(tasks[1].node.id, 'n_kb_search');
+  assert.equal(tasks[1].bucket, 'today');
+
+  const csv = exportTasksToCsv(doc);
+  assert.match(csv, /2026-05-01,2026-05-08/);
+});
+
+test('AES-GCM encrypted workspace backup roundtrips and rejects wrong password', async () => {
+  const sample = createSampleWelcomeMap();
+  const encrypted = await encryptBackupPayload([sample], 'secret-pass-42');
+  assert.equal(isEncryptedBackupContent(encrypted), true);
+  assert.equal(isEncryptedBackupContent(JSON.stringify(sample)), false);
+
+  const decrypted = await decryptBackupPayload(encrypted, 'secret-pass-42');
+  assert.equal(decrypted.length, 1);
+  assert.equal(decrypted[0].id, sample.id);
+  assert.equal(decrypted[0].title, sample.title);
+
+  await assert.rejects(
+    () => decryptBackupPayload(encrypted, 'wrong-password'),
+    /Incorrect password or corrupted/
+  );
+});
+
+test('toggleNodeTextCheckbox toggles canvas checkboxes and updates progress', () => {
+  let doc = createSampleWelcomeMap();
+  doc = updateNode(doc, 'n_kb_tab', {
+    text: 'Launch Tasks\n- [ ] Write specs\n- [ ] Run tests',
+  });
+  assert.deepEqual(computeNodeChecklistStats(doc.nodes['n_kb_tab'].text), {
+    total: 2,
+    done: 0,
+  });
+
+  doc = toggleNodeTextCheckbox(doc, 'n_kb_tab', 1);
+  assert.match(doc.nodes['n_kb_tab'].text, /- \[x\] Write specs/);
+  assert.equal(doc.nodes['n_kb_tab'].progress, '50');
+
+  doc = toggleNodeTextCheckbox(doc, 'n_kb_tab', 2);
+  assert.match(doc.nodes['n_kb_tab'].text, /- \[x\] Run tests/);
+  assert.equal(doc.nodes['n_kb_tab'].progress, 'done');
+
+  doc = toggleNodeTextCheckbox(doc, 'n_kb_tab', 1);
+  doc = toggleNodeTextCheckbox(doc, 'n_kb_tab', 2);
+  assert.equal(doc.nodes['n_kb_tab'].progress, 'todo');
+});
+
+test('countPinnedNodes, resetAllNodeOffsets, and normalization preserve dx/dy/audioNote', () => {
+  let doc = createSampleWelcomeMap();
+  doc = updateNode(doc, 'n_kb', {
+    dx: 42,
+    dy: -28,
+    audioNote: {
+      id: 'aud_123',
+      durationSec: 12,
+      mimeType: 'audio/webm',
+      createdAt: 1700000000000,
+    },
+  });
+  doc = updateNode(doc, 'n_kb_tab', { dx: 10, dy: 0 });
+
+  assert.equal(countPinnedNodes(doc), 2);
+  const normalized = validateAndNormalizeDocument(doc);
+  assert.equal(normalized.nodes['n_kb'].dx, 42);
+  assert.equal(normalized.nodes['n_kb'].dy, -28);
+  assert.equal(normalized.nodes['n_kb'].audioNote?.id, 'aud_123');
+  assert.equal(formatAudioDuration(65), '1:05');
+
+  const cleared = resetAllNodeOffsets(normalized);
+  assert.equal(countPinnedNodes(cleared), 0);
+  assert.equal(cleared.nodes['n_kb'].dx, undefined);
+  assert.equal(cleared.nodes['n_kb'].dy, undefined);
+});
+
+test('computeSnapshotDiff classifies added, modified, and removed nodes accurately', () => {
+  const base = createSampleWelcomeMap();
+  let next = addChildNode(base, 'n_root', 'Brand New Topic').doc;
+  next = updateNode(next, 'n_kb', { text: 'Keyboard Mastery', priority: 1 });
+  const removedTarget = next.nodes['n_vis_fold_a'] ? 'n_vis_fold_a' : next.nodes['n_kb_tab'].id;
+  next = deleteNodes(next, [removedTarget]).doc;
+
+  const diff = computeSnapshotDiff(base, next);
+  assert.equal(diff.added.length, 1);
+  assert.ok(diff.modified.length >= 1);
+  assert.ok(diff.removed.length >= 1);
+  assert.ok(diff.added.some((e) => e.title === 'Brand New Topic'));
+  assert.ok(
+    diff.modified.some(
+      (e) =>
+        e.nodeId === 'n_kb' &&
+        e.changes.some((d) => d.includes('Text edited'))
+    )
+  );
+  assert.ok(diff.removed.some((e) => e.nodeId === removedTarget));
+});
+
+test('computeHierarchyNumbers assigns deterministic dotted hierarchy prefixes', () => {
+  const doc = createSampleWelcomeMap();
+  const nums = computeHierarchyNumbers(doc);
+  assert.equal(nums[doc.rootId], '');
+  const firstBranchId = doc.nodes[doc.rootId].childrenIds[0];
+  assert.equal(nums[firstBranchId], '1');
+  const firstGrandchild = doc.nodes[firstBranchId].childrenIds[0];
+  assert.equal(nums[firstGrandchild], '1.1');
+});
+
+test('sketch strokes add/undo/clear, preserve across normalization, and embed into SVG export', () => {
+  let doc = createSampleWelcomeMap();
+  doc = addSketchStroke(doc, {
+    tool: 'pen',
+    color: '#F43F5E',
+    width: 3,
+    points: [
+      { x: 10, y: 15 },
+      { x: 40, y: 55 },
+      { x: 80, y: 65 },
+    ],
+  });
+  doc = addSketchStroke(doc, {
+    tool: 'highlighter',
+    color: '#F59E0B',
+    width: 16,
+    opacity: 0.35,
+    points: [
+      { x: -20, y: -10 },
+      { x: 60, y: 10 },
+    ],
+  });
+  doc.autoNumbering = true;
+
+  const norm = validateAndNormalizeDocument(doc);
+  assert.equal(norm.sketches?.length, 2);
+  assert.equal(norm.autoNumbering, true);
+
+  const layout = computeMindMapLayout(norm);
+  const { svg } = buildStandaloneSvg(norm, layout, 'dark');
+  assert.match(svg, /stroke="#F43F5E"/);
+  assert.match(svg, /stroke-opacity="0\.35"/);
+
+  const afterUndo = undoLastSketchStroke(norm);
+  assert.equal(afterUndo.sketches?.length, 1);
+
+  const afterClear = clearSketchStrokes(afterUndo);
+  assert.equal(afterClear.sketches, undefined);
+});
+
+test('buildFlashcardDeck creates active recall cards for whole map or single branch', () => {
+  const doc = createSampleWelcomeMap();
+  const fullDeck = buildFlashcardDeck(doc);
+  assert.ok(fullDeck.length >= 2);
+  assert.equal(fullDeck[0].nodeId, doc.rootId);
+  assert.ok(fullDeck[0].answers.length >= 3);
+
+  const branchDeck = buildFlashcardDeck(doc, 'n_kb');
+  assert.ok(branchDeck.length >= 1);
+  assert.equal(branchDeck[0].nodeId, 'n_kb');
+  assert.ok(branchDeck[0].breadcrumbs.length === 1);
+});
+
+test('exportToMermaid and buildPresentationDeckHtml generate valid structured exports', () => {
+  const doc = createSampleWelcomeMap();
+  const mmd = exportToMermaid(doc);
+  assert.ok(mmd.startsWith('mindmap\n'));
+  assert.match(mmd, /root\(\(/);
+
+  const deckHtml = buildPresentationDeckHtml(doc, 'light');
+  assert.match(deckHtml, /class="slide active"/);
+  assert.match(deckHtml, /prevBtn/);
+  assert.match(deckHtml, /nextBtn/);
+  assert.match(deckHtml, /ArrowRight/);
+});
 

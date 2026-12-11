@@ -1,23 +1,34 @@
 import React, { useRef, useState } from 'react';
 import { LayoutResult, MindMapDocument, ThemeMode } from '../types/mindmap';
 import {
+  exportEncryptedWorkspace,
+  exportMapAsDeckHtml,
   exportMapAsHtml,
   exportMapAsJson,
   exportMapAsMarkdown,
+  exportMapAsMermaid,
   exportMapAsOpml,
   exportMapAsPng,
   exportMapAsSvg,
   exportTasksAsCsvFile,
   exportWorkspaceBackup,
 } from '../engine/export';
+import { decryptBackupPayload, isEncryptedBackupContent } from '../engine/crypto';
 import {
   exportToMarkdown,
+  exportToMermaid,
   importFromMarkdown,
   importFromOpml,
   validateAndNormalizeDocument,
   validateWorkspaceBackup,
 } from '../engine/treeOps';
-import { IconClose, IconCopy, IconDownload, IconFileHtml } from './Icons';
+import {
+  IconClose,
+  IconCopy,
+  IconDownload,
+  IconFileHtml,
+  IconShieldLock,
+} from './Icons';
 
 interface ExportModalProps {
   doc: MindMapDocument;
@@ -46,6 +57,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [pngScale, setPngScale] = useState<2 | 3>(2);
   const [transparentBg, setTransparentBg] = useState(false);
   const [mdInput, setMdInput] = useState('');
+  const [encPass, setEncPass] = useState('');
+  const [decPass, setDecPass] = useState('');
+  const [pendingEncryptedRaw, setPendingEncryptedRaw] = useState<string | null>(null);
+  const [cryptoBusy, setCryptoBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exportingPng, setExportingPng] = useState(false);
 
@@ -59,6 +74,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     } catch {
       onNotify('Markdown downloaded (clipboard unavailable)');
       exportMapAsMarkdown(doc);
+    }
+  };
+
+  const handleCopyMermaid = async () => {
+    const mmd = exportToMermaid(doc);
+    try {
+      await navigator.clipboard.writeText(mmd);
+      onNotify('Copied Mermaid diagram to clipboard');
+    } catch {
+      onNotify('Mermaid downloaded (clipboard unavailable)');
+      exportMapAsMermaid(doc);
     }
   };
 
@@ -77,10 +103,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setError(null);
+    setPendingEncryptedRaw(null);
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
       const text = await file.text();
+      if (file.name.endsWith('.enc') || isEncryptedBackupContent(text)) {
+        setPendingEncryptedRaw(text);
+        setDecPass('');
+        return;
+      }
       if (file.name.endsWith('.json')) {
         const parsed = JSON.parse(text);
         if (
@@ -118,6 +151,36 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       setError(
         err instanceof Error ? err.message : 'Could not parse uploaded file.'
       );
+    }
+  };
+
+  const handleEncryptedDownload = async () => {
+    setError(null);
+    setCryptoBusy(true);
+    try {
+      await exportEncryptedWorkspace(allMaps, encPass, doc.title);
+      onNotify(`Exported encrypted backup (.otg.enc) for ${allMaps.length} maps`);
+      setEncPass('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Encryption failed');
+    } finally {
+      setCryptoBusy(false);
+    }
+  };
+
+  const handleDecryptRestore = async () => {
+    if (!pendingEncryptedRaw) return;
+    setError(null);
+    setCryptoBusy(true);
+    try {
+      const restored = await decryptBackupPayload(pendingEncryptedRaw, decPass);
+      onRestoreWorkspace(restored);
+      onNotify(`Decrypted & restored ${restored.length} map(s)`);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Decryption failed');
+    } finally {
+      setCryptoBusy(false);
     }
   };
 
@@ -188,7 +251,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto otg-scroll">
           {error && (
             <div className="px-3 py-2 rounded-lg bg-rose-500/15 text-rose-400 text-xs">
               {error}
@@ -331,6 +394,36 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    exportMapAsDeckHtml(doc, theme);
+                    onNotify('Exported interactive Slide Deck (.html)');
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium border border-[var(--border-panel)] hover:bg-[var(--bg-panel-hover)] text-[var(--text-primary)]"
+                >
+                  <IconFileHtml size={14} />
+                  Slide Deck (.html)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportMapAsMermaid(doc);
+                    onNotify('Exported Mermaid (.mmd)');
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium border border-[var(--border-panel)] hover:bg-[var(--bg-panel-hover)] text-[var(--text-primary)]"
+                >
+                  <IconDownload size={14} />
+                  Mermaid (.mmd)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyMermaid}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium border border-[var(--border-panel)] hover:bg-[var(--bg-panel-hover)] text-[var(--text-primary)]"
+                >
+                  <IconCopy size={14} />
+                  Copy Mermaid
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     onClose();
                     setTimeout(() => window.print(), 120);
                   }}
@@ -350,26 +443,48 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 </button>
               </div>
               {/* Workspace Backup */}
-              <div className="p-3 rounded-xl bg-[var(--bg-input)] border border-[var(--border-panel)] flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-[var(--text-primary)]">
-                    Full Workspace Backup
+              <div className="p-3 rounded-xl bg-[var(--bg-input)] border border-[var(--border-panel)] space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      Full Workspace Backup
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      Save all {allMaps.length} offline maps as JSON or encrypted .otg.enc
+                    </div>
                   </div>
-                  <div className="text-[11px] text-[var(--text-muted)]">
-                    Save all {allMaps.length} offline maps as a single .otg-backup.json file
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      exportWorkspaceBackup(allMaps);
+                      onNotify(`Backed up ${allMaps.length} maps`);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--bg-panel-solid)] border border-[var(--border-panel)] hover:border-sky-400 text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <IconDownload size={13} />
+                    Backup All
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    exportWorkspaceBackup(allMaps);
-                    onNotify(`Backed up ${allMaps.length} maps`);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--bg-panel-solid)] border border-[var(--border-panel)] hover:border-sky-400 text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0"
-                >
-                  <IconDownload size={13} />
-                  Backup All
-                </button>
+
+                <div className="pt-2 border-t border-[var(--border-panel)] flex items-center gap-2">
+                  <input
+                    type="password"
+                    aria-label="Encryption password"
+                    placeholder="Password (min 4 chars) for AES-GCM backup..."
+                    value={encPass}
+                    onChange={(e) => setEncPass(e.target.value)}
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-panel-solid)] border border-[var(--border-panel)] text-[var(--text-primary)] outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={cryptoBusy || encPass.length < 4}
+                    onClick={handleEncryptedDownload}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent-soft)] text-[var(--accent-primary)] hover:opacity-85 disabled:opacity-45 whitespace-nowrap shrink-0"
+                  >
+                    <IconShieldLock size={13} />
+                    {cryptoBusy ? 'Encrypting...' : 'Encrypted .otg.enc'}
+                  </button>
+                </div>
               </div>
             </>
           ) : (
@@ -378,7 +493,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".json,.mind.json,.otg-backup.json,.opml,.xml,.md,.markdown,.txt"
+                  accept=".json,.mind.json,.otg-backup.json,.enc,.otg.enc,.opml,.xml,.md,.markdown,.txt"
                   onChange={handleFileUpload}
                   className="hidden"
                 />
@@ -387,9 +502,40 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   onClick={() => fileInputRef.current?.click()}
                   className="w-full py-3 px-4 rounded-xl border border-dashed border-[var(--border-strong)] hover:border-sky-400 text-xs font-medium text-[var(--text-primary)] bg-[var(--bg-input)] transition-colors"
                 >
-                  Choose .mind.json, .otg-backup.json, .opml, or .md file
+                  Choose .mind.json, .otg-backup.json, .otg.enc, .opml, or .md file
                 </button>
               </div>
+
+              {pendingEncryptedRaw && (
+                <div className="p-3 rounded-xl bg-[var(--bg-input)] border border-[var(--border-panel)] space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                    <IconShieldLock size={14} className="text-[var(--accent-primary)]" />
+                    <span>Enter password to decrypt backup</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="password"
+                      autoFocus
+                      aria-label="Decryption password"
+                      placeholder="Backup password..."
+                      value={decPass}
+                      onChange={(e) => setDecPass(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleDecryptRestore();
+                      }}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-panel-solid)] border border-[var(--border-panel)] text-[var(--text-primary)] outline-none focus:border-sky-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={cryptoBusy || !decPass}
+                      onClick={handleDecryptRestore}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 text-white disabled:opacity-45 whitespace-nowrap shrink-0"
+                    >
+                      {cryptoBusy ? 'Decrypting...' : 'Decrypt'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label

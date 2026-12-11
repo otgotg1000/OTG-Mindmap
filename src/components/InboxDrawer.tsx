@@ -71,7 +71,7 @@ export const InboxDrawer: React.FC<InboxDrawerProps> = ({
   return (
     <aside
       aria-label="Brainstorm Inbox"
-      className="no-print fixed left-4 top-16 bottom-16 z-30 w-80 hud-panel rounded-xl flex flex-col overflow-hidden shadow-2xl"
+      className="no-print fixed left-4 top-16 bottom-16 z-30 w-80 max-md:inset-x-2 max-md:top-auto max-md:bottom-2 max-md:w-auto max-md:h-[62vh] hud-panel rounded-xl max-md:rounded-2xl flex flex-col overflow-hidden shadow-2xl"
     >
       <div className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border-panel)]">
         <div className="flex items-center gap-2 min-w-0">

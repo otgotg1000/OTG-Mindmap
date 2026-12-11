@@ -9,7 +9,9 @@ import {
   MindNode,
   ProgressState,
   SearchMatch,
+  SketchStroke,
   StickyNote,
+  SummaryBracket,
 } from '../types/mindmap';
 import { pickBranchColor } from './colors';
 
@@ -248,6 +250,17 @@ export function deleteNodes(
     (cl) => !toRemove.has(cl.fromId) && !toRemove.has(cl.toId)
   );
 
+  const nextBrackets = (doc.summaryBrackets || [])
+    .filter((sb) => !toRemove.has(sb.parentId) && nextNodes[sb.parentId])
+    .map((sb) => {
+      const len = nextNodes[sb.parentId].childrenIds.length;
+      if (len === 0) return null;
+      const start = Math.max(0, Math.min(sb.startIndex, len - 1));
+      const end = Math.max(start, Math.min(sb.endIndex, len - 1));
+      return { ...sb, startIndex: start, endIndex: end };
+    })
+    .filter((sb): sb is SummaryBracket => Boolean(sb));
+
   if (toRemove.has(fallbackSelectedId) || !nextNodes[fallbackSelectedId]) {
     fallbackSelectedId = doc.rootId;
   }
@@ -258,6 +271,7 @@ export function deleteNodes(
       updatedAt: Date.now(),
       nodes: nextNodes,
       crossLinks: nextCrossLinks,
+      summaryBrackets: nextBrackets.length > 0 ? nextBrackets : undefined,
     },
     nextSelectedId: fallbackSelectedId,
   };
@@ -813,7 +827,13 @@ export function validateAndNormalizeDocument(raw: unknown): MindMapDocument {
     throw new Error('Root node referenced by rootId does not exist.');
   }
 
-  const validLayouts: LayoutMode[] = ['mindmap', 'logic-right', 'logic-left', 'org'];
+  const validLayouts: LayoutMode[] = [
+    'mindmap',
+    'logic-right',
+    'logic-left',
+    'org',
+    'fishbone',
+  ];
   const validLines: LineStyle[] = ['tapered', 'bezier', 'orthogonal'];
   const now = Date.now();
 
@@ -836,6 +856,38 @@ export function validateAndNormalizeDocument(raw: unknown): MindMapDocument {
       linkedMapId:
         typeof n.linkedMapId === 'string' && n.linkedMapId
           ? n.linkedMapId
+          : undefined,
+      fontSize:
+        n.fontSize === 'sm' || n.fontSize === 'md' || n.fontSize === 'lg'
+          ? n.fontSize
+          : undefined,
+      variant:
+        n.variant === 'filled' || n.variant === 'outline'
+          ? n.variant
+          : undefined,
+      startDate:
+        typeof n.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(n.startDate)
+          ? n.startDate
+          : undefined,
+      dueDate:
+        typeof n.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(n.dueDate)
+          ? n.dueDate
+          : undefined,
+      dx: typeof n.dx === 'number' && Number.isFinite(n.dx) && n.dx !== 0 ? n.dx : undefined,
+      dy: typeof n.dy === 'number' && Number.isFinite(n.dy) && n.dy !== 0 ? n.dy : undefined,
+      audioNote:
+        n.audioNote &&
+        typeof n.audioNote === 'object' &&
+        typeof n.audioNote.id === 'string'
+          ? {
+              id: n.audioNote.id,
+              durationSec: Number(n.audioNote.durationSec) || 0,
+              mimeType:
+                typeof n.audioNote.mimeType === 'string'
+                  ? n.audioNote.mimeType
+                  : 'audio/webm',
+              createdAt: Number(n.audioNote.createdAt) || now,
+            }
           : undefined,
       text: typeof n.text === 'string' ? n.text : 'Untitled',
     };
@@ -881,6 +933,31 @@ export function validateAndNormalizeDocument(raw: unknown): MindMapDocument {
         }))
     : undefined;
 
+  const normalizedBrackets = Array.isArray(obj.summaryBrackets)
+    ? obj.summaryBrackets
+        .filter(
+          (sb) =>
+            sb &&
+            typeof sb.id === 'string' &&
+            typeof sb.parentId === 'string' &&
+            Boolean(normalizedNodes[sb.parentId]) &&
+            normalizedNodes[sb.parentId].childrenIds.length > 0
+        )
+        .map((sb) => {
+          const maxIdx = normalizedNodes[sb.parentId].childrenIds.length - 1;
+          const s = Math.max(0, Math.min(Number(sb.startIndex) || 0, maxIdx));
+          const e = Math.max(s, Math.min(Number(sb.endIndex) || s, maxIdx));
+          return {
+            id: sb.id,
+            parentId: sb.parentId,
+            startIndex: s,
+            endIndex: e,
+            label: typeof sb.label === 'string' ? sb.label : 'Summary',
+            color: typeof sb.color === 'string' && sb.color ? sb.color : undefined,
+          };
+        })
+    : undefined;
+
   return {
     id: typeof obj.id === 'string' && obj.id ? obj.id : generateId('map'),
     title:
@@ -898,6 +975,10 @@ export function validateAndNormalizeDocument(raw: unknown): MindMapDocument {
     rootId: obj.rootId,
     nodes: normalizedNodes,
     crossLinks: normalizedCrossLinks,
+    summaryBrackets:
+      normalizedBrackets && normalizedBrackets.length > 0
+        ? normalizedBrackets
+        : undefined,
     stickyNotes:
       normalizedStickies && normalizedStickies.length > 0
         ? normalizedStickies
@@ -906,6 +987,46 @@ export function validateAndNormalizeDocument(raw: unknown): MindMapDocument {
       normalizedInbox && normalizedInbox.length > 0
         ? normalizedInbox
         : undefined,
+    sketches: Array.isArray(obj.sketches)
+      ? obj.sketches
+          .filter(
+            (sk): sk is SketchStroke =>
+              Boolean(sk) &&
+              typeof sk.id === 'string' &&
+              (sk.tool === 'pen' || sk.tool === 'highlighter') &&
+              typeof sk.color === 'string' &&
+              typeof sk.width === 'number' &&
+              Array.isArray(sk.points) &&
+              sk.points.length > 0
+          )
+          .map((sk) => ({
+            id: sk.id,
+            tool: sk.tool,
+            color: sk.color,
+            width: Math.max(1, Math.min(48, sk.width)),
+            opacity: typeof sk.opacity === 'number' ? sk.opacity : undefined,
+            points: sk.points
+              .filter(
+                (pt) =>
+                  pt &&
+                  typeof pt.x === 'number' &&
+                  typeof pt.y === 'number' &&
+                  Number.isFinite(pt.x) &&
+                  Number.isFinite(pt.y)
+              )
+              .map((pt) => ({
+                x: Number(pt.x.toFixed(1)),
+                y: Number(pt.y.toFixed(1)),
+              })),
+          }))
+          .filter((sk) => sk.points.length > 0)
+      : undefined,
+    autoRollupProgress:
+      typeof obj.autoRollupProgress === 'boolean'
+        ? obj.autoRollupProgress
+        : undefined,
+    autoNumbering:
+      typeof obj.autoNumbering === 'boolean' ? obj.autoNumbering : undefined,
     locked: typeof obj.locked === 'boolean' ? obj.locked : undefined,
     viewport: obj.viewport,
   };
@@ -2131,7 +2252,7 @@ function escapeCsvCell(value: string): string {
 
 export function exportTasksToCsv(doc: MindMapDocument): string {
   const rows: string[] = [
-    ['Task', 'Branch Path', 'Status', 'Progress', 'Priority', 'Tags', 'Notes']
+    ['Task', 'Branch Path', 'Status', 'Progress', 'Priority', 'Start Date', 'Due Date', 'Tags', 'Notes']
       .map(escapeCsvCell)
       .join(','),
   ];
@@ -2144,7 +2265,7 @@ export function exportTasksToCsv(doc: MindMapDocument): string {
     if (!n) return;
 
     const cleanTitle = n.text.replace(/\r?\n/g, ' ').trim();
-    const isTask = Boolean(n.progress || n.priority);
+    const isTask = Boolean(n.progress || n.priority || n.dueDate || n.startDate);
 
     if (isTask) {
       const status =
@@ -2167,7 +2288,17 @@ export function exportTasksToCsv(doc: MindMapDocument): string {
       const tags = (n.tags || []).map((t) => `#${t}`).join(' ');
       const notes = (n.notes || '').replace(/\r?\n/g, ' ').trim();
       rows.push(
-        [cleanTitle, path.join(' > '), status, pct, prio, tags, notes]
+        [
+          cleanTitle,
+          path.join(' > '),
+          status,
+          pct,
+          prio,
+          n.startDate || '',
+          n.dueDate || '',
+          tags,
+          notes,
+        ]
           .map(escapeCsvCell)
           .join(',')
       );
@@ -2182,5 +2313,731 @@ export function exportTasksToCsv(doc: MindMapDocument): string {
   walk(doc.rootId, []);
   return rows.join('\n') + '\n';
 }
+
+export interface HoistBreadcrumb {
+  id: string;
+  label: string;
+}
+
+/**
+ * Builds a non-destructive hoisted view of a subtree as the temporary root,
+ * alongside clickable breadcrumbs back up to the real map root.
+ */
+export function buildHoistedDocument(
+  doc: MindMapDocument,
+  hoistRootId: string | null
+): { doc: MindMapDocument; breadcrumbs: HoistBreadcrumb[] } {
+  if (!hoistRootId || hoistRootId === doc.rootId || !doc.nodes[hoistRootId]) {
+    const rootNode = doc.nodes[doc.rootId];
+    return {
+      doc,
+      breadcrumbs: rootNode
+        ? [{ id: doc.rootId, label: rootNode.text.replace(/\r?\n/g, ' ').trim() || doc.title }]
+        : [],
+    };
+  }
+
+  const breadcrumbs: HoistBreadcrumb[] = [];
+  const visited = new Set<string>();
+  let currId: string | null = hoistRootId;
+  while (currId && doc.nodes[currId] && !visited.has(currId)) {
+    visited.add(currId);
+    const n: MindNode = doc.nodes[currId];
+    breadcrumbs.unshift({
+      id: currId,
+      label: n.text.replace(/\r?\n/g, ' ').trim() || 'Topic',
+    });
+    currId = n.parentId;
+  }
+
+  const subIds = new Set(collectSubtreeIds(doc.nodes, hoistRootId));
+  const hoistedNodes: Record<string, MindNode> = {};
+  for (const id of subIds) {
+    const n = doc.nodes[id];
+    if (!n) continue;
+    hoistedNodes[id] =
+      id === hoistRootId
+        ? {
+            ...n,
+            parentId: null,
+            collapsed: false,
+            shape: n.shape || 'pill',
+          }
+        : n;
+  }
+
+  const crossLinks = doc.crossLinks.filter(
+    (cl) => subIds.has(cl.fromId) && subIds.has(cl.toId)
+  );
+  const summaryBrackets = (doc.summaryBrackets || []).filter((sb) =>
+    subIds.has(sb.parentId)
+  );
+
+  return {
+    doc: {
+      ...doc,
+      rootId: hoistRootId,
+      nodes: hoistedNodes,
+      crossLinks,
+      summaryBrackets: summaryBrackets.length > 0 ? summaryBrackets : undefined,
+    },
+    breadcrumbs,
+  };
+}
+
+export function batchUpdateNodes(
+  doc: MindMapDocument,
+  nodeIds: string[],
+  patch: Partial<MindNode>
+): MindMapDocument {
+  if (nodeIds.length === 0) return doc;
+  const nextNodes = { ...doc.nodes };
+  let changed = false;
+  for (const id of nodeIds) {
+    const existing = nextNodes[id];
+    if (!existing) continue;
+    nextNodes[id] = {
+      ...existing,
+      ...patch,
+    };
+    changed = true;
+  }
+  if (!changed) return doc;
+  return {
+    ...doc,
+    updatedAt: Date.now(),
+    nodes: nextNodes,
+  };
+}
+
+export function groupNodesIntoParent(
+  doc: MindMapDocument,
+  nodeIds: string[],
+  groupTitle = 'Group'
+): { doc: MindMapDocument; newParentId: string | null } {
+  const candidates = Array.from(
+    new Set(nodeIds.filter((id) => id !== doc.rootId && Boolean(doc.nodes[id])))
+  );
+  if (candidates.length === 0) return { doc, newParentId: null };
+
+  // Filter out nodes whose ancestor is also inside candidates to prevent cycles
+  const candidateSet = new Set(candidates);
+  const topCandidates = candidates.filter((id) => {
+    let cur = doc.nodes[id]?.parentId || null;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      if (candidateSet.has(cur)) return false;
+      cur = doc.nodes[cur]?.parentId || null;
+    }
+    return true;
+  });
+  if (topCandidates.length === 0) return { doc, newParentId: null };
+
+  const first = doc.nodes[topCandidates[0]];
+  const sharedParentId = first.parentId && doc.nodes[first.parentId] ? first.parentId : doc.rootId;
+  const sharedParent = doc.nodes[sharedParentId];
+  if (!sharedParent) return { doc, newParentId: null };
+
+  const firstIdx = Math.max(0, sharedParent.childrenIds.indexOf(topCandidates[0]));
+  const newParentId = generateId('node');
+  const nextNodes: Record<string, MindNode> = { ...doc.nodes };
+
+  const topSet = new Set(topCandidates);
+  // Remove topCandidates from their old parents
+  for (const cid of topCandidates) {
+    const node = nextNodes[cid];
+    if (!node || !node.parentId || !nextNodes[node.parentId]) continue;
+    const oldP = nextNodes[node.parentId];
+    nextNodes[oldP.id] = {
+      ...oldP,
+      childrenIds: oldP.childrenIds.filter((x) => !topSet.has(x)),
+    };
+  }
+
+  // Recompute insertion index after filtering old parent children
+  const parentRemaining = nextNodes[sharedParentId].childrenIds;
+  const insertIdx = Math.min(firstIdx, parentRemaining.length);
+  const nextParentChildren = [...parentRemaining];
+  nextParentChildren.splice(insertIdx, 0, newParentId);
+
+  nextNodes[sharedParentId] = {
+    ...nextNodes[sharedParentId],
+    collapsed: false,
+    childrenIds: nextParentChildren,
+  };
+
+  nextNodes[newParentId] = {
+    id: newParentId,
+    parentId: sharedParentId,
+    childrenIds: [...topCandidates],
+    text: groupTitle.trim() || 'Group',
+    shape: 'rect',
+    side: sharedParentId === doc.rootId ? first.side : undefined,
+    color: sharedParentId === doc.rootId ? first.color || pickBranchColor(insertIdx) : first.color,
+  };
+
+  for (const cid of topCandidates) {
+    const child = nextNodes[cid];
+    if (!child) continue;
+    nextNodes[cid] = {
+      ...child,
+      parentId: newParentId,
+      side: undefined,
+    };
+  }
+
+  return {
+    doc: {
+      ...doc,
+      updatedAt: Date.now(),
+      nodes: nextNodes,
+    },
+    newParentId,
+  };
+}
+
+export function addSummaryBracket(
+  doc: MindMapDocument,
+  parentId: string,
+  startIndex: number,
+  endIndex: number,
+  label = 'Summary'
+): { doc: MindMapDocument; bracketId: string | null } {
+  const parent = doc.nodes[parentId];
+  if (!parent || parent.childrenIds.length === 0) {
+    return { doc, bracketId: null };
+  }
+  const maxIdx = parent.childrenIds.length - 1;
+  const s = Math.max(0, Math.min(startIndex, maxIdx));
+  const e = Math.max(s, Math.min(endIndex, maxIdx));
+  const bracket: SummaryBracket = {
+    id: generateId('sum'),
+    parentId,
+    startIndex: s,
+    endIndex: e,
+    label: label.trim() || 'Summary',
+  };
+  return {
+    doc: {
+      ...doc,
+      updatedAt: Date.now(),
+      summaryBrackets: [...(doc.summaryBrackets || []), bracket],
+    },
+    bracketId: bracket.id,
+  };
+}
+
+export function updateSummaryBracket(
+  doc: MindMapDocument,
+  bracketId: string,
+  patch: Partial<Omit<SummaryBracket, 'id' | 'parentId'>>
+): MindMapDocument {
+  const list = doc.summaryBrackets || [];
+  if (!list.some((sb) => sb.id === bracketId)) return doc;
+  return {
+    ...doc,
+    updatedAt: Date.now(),
+    summaryBrackets: list.map((sb) =>
+      sb.id === bracketId ? { ...sb, ...patch } : sb
+    ),
+  };
+}
+
+export function deleteSummaryBracket(
+  doc: MindMapDocument,
+  bracketId: string
+): MindMapDocument {
+  const list = doc.summaryBrackets || [];
+  const next = list.filter((sb) => sb.id !== bracketId);
+  if (next.length === list.length) return doc;
+  return {
+    ...doc,
+    updatedAt: Date.now(),
+    summaryBrackets: next.length > 0 ? next : undefined,
+  };
+}
+
+export function computeAutoRollupProgress(
+  nodes: Record<string, MindNode>,
+  nodeId: string
+): ProgressState | undefined {
+  const rollup = computeSubtreeProgress(nodes, nodeId);
+  if (!rollup) return undefined;
+  const pct = rollup.percent;
+  if (pct >= 100) return 'done';
+  if (pct >= 65) return '75';
+  if (pct >= 40) return '50';
+  if (pct >= 15) return '25';
+  return 'todo';
+}
+
+export function getEffectiveNodeProgress(
+  doc: MindMapDocument,
+  nodeId: string
+): ProgressState | undefined {
+  const node = doc.nodes[nodeId];
+  if (!node) return undefined;
+  if (doc.autoRollupProgress && node.childrenIds.length > 0) {
+    const computed = computeAutoRollupProgress(doc.nodes, nodeId);
+    if (computed) return computed;
+  }
+  return node.progress;
+}
+
+export interface DueStatusInfo {
+  label: string;
+  tone: 'overdue' | 'today' | 'soon' | 'normal' | 'done';
+  daysDiff: number;
+}
+
+export function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function formatDueStatus(
+  dueDate: string,
+  progress?: ProgressState,
+  referenceDateIso = getTodayIsoDate()
+): DueStatusInfo {
+  const parseUtc = (iso: string) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    return Date.UTC(y || 2026, (m || 1) - 1, d || 1);
+  };
+  const diffDays = Math.round(
+    (parseUtc(dueDate) - parseUtc(referenceDateIso)) / (24 * 60 * 60 * 1000)
+  );
+  const shortMonth = new Date(parseUtc(dueDate)).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+
+  if (progress === 'done') {
+    return { label: shortMonth, tone: 'done', daysDiff: diffDays };
+  }
+  if (diffDays < 0) {
+    return {
+      label: `${Math.abs(diffDays)}d overdue`,
+      tone: 'overdue',
+      daysDiff: diffDays,
+    };
+  }
+  if (diffDays === 0) {
+    return { label: 'Today', tone: 'today', daysDiff: 0 };
+  }
+  if (diffDays <= 3) {
+    return {
+      label: diffDays === 1 ? 'Tomorrow' : `In ${diffDays}d`,
+      tone: 'soon',
+      daysDiff: diffDays,
+    };
+  }
+  return { label: shortMonth, tone: 'normal', daysDiff: diffDays };
+}
+
+export interface TimelineTaskItem {
+  node: MindNode;
+  branchColor: string;
+  pathLabels: string[];
+  dueStatus: DueStatusInfo | null;
+  bucket: 'overdue' | 'today' | 'upcoming' | 'done' | 'undated';
+}
+
+export function collectTimelineTasks(
+  doc: MindMapDocument,
+  referenceDateIso = getTodayIsoDate()
+): TimelineTaskItem[] {
+  const out: TimelineTaskItem[] = [];
+  const visited = new Set<string>();
+
+  const walk = (nodeId: string, path: string[]) => {
+    if (visited.has(nodeId)) return;
+    visited.add(nodeId);
+    const n = doc.nodes[nodeId];
+    if (!n) return;
+
+    const cleanTitle = n.text.replace(/\r?\n/g, ' ').trim();
+    const isTrackable = Boolean(
+      n.dueDate || n.startDate || n.progress || n.priority
+    );
+    if (isTrackable) {
+      const dueStatus = n.dueDate
+        ? formatDueStatus(n.dueDate, n.progress, referenceDateIso)
+        : null;
+      let bucket: TimelineTaskItem['bucket'] = 'undated';
+      if (n.progress === 'done') {
+        bucket = 'done';
+      } else if (dueStatus) {
+        if (dueStatus.tone === 'overdue') bucket = 'overdue';
+        else if (dueStatus.tone === 'today') bucket = 'today';
+        else bucket = 'upcoming';
+      }
+      out.push({
+        node: n,
+        branchColor: resolveBranchColor(doc, nodeId),
+        pathLabels: path,
+        dueStatus,
+        bucket,
+      });
+    }
+
+    const nextPath = nodeId === doc.rootId ? path : [...path, cleanTitle];
+    for (const cid of n.childrenIds) {
+      walk(cid, nextPath);
+    }
+  };
+
+  walk(doc.rootId, []);
+
+  return out.sort((a, b) => {
+    const rank = { overdue: 0, today: 1, upcoming: 2, undated: 3, done: 4 };
+    const rDiff = rank[a.bucket] - rank[b.bucket];
+    if (rDiff !== 0) return rDiff;
+    if (a.node.dueDate && b.node.dueDate) {
+      return a.node.dueDate.localeCompare(b.node.dueDate);
+    }
+    if (a.node.dueDate) return -1;
+    if (b.node.dueDate) return 1;
+    return (a.node.priority || 9) - (b.node.priority || 9);
+  });
+}
+
+export function computeNodeChecklistStats(text: string): {
+  total: number;
+  done: number;
+} {
+  const lines = (text || '').split('\n');
+  let total = 0;
+  let done = 0;
+  for (const line of lines) {
+    const match = line.match(/^\s*(?:-\s*)?\[([ xX])\]\s+/);
+    if (match) {
+      total++;
+      if (match[1].toLowerCase() === 'x') done++;
+    }
+  }
+  return { total, done };
+}
+
+export function toggleNodeTextCheckbox(
+  doc: MindMapDocument,
+  nodeId: string,
+  lineIndex: number
+): MindMapDocument {
+  const node = doc.nodes[nodeId];
+  if (!node) return doc;
+  const nextText = toggleMarkdownCheckboxAtLine(node.text || '', lineIndex);
+  if (nextText === node.text) return doc;
+
+  const stats = computeNodeChecklistStats(nextText);
+  let nextProgress = node.progress;
+  if (stats.total > 0) {
+    const ratio = stats.done / stats.total;
+    if (ratio >= 1) nextProgress = 'done';
+    else if (ratio >= 0.7) nextProgress = '75';
+    else if (ratio >= 0.4) nextProgress = '50';
+    else if (ratio > 0) nextProgress = '25';
+    else if (node.progress) nextProgress = 'todo';
+  }
+  return updateNode(doc, nodeId, { text: nextText, progress: nextProgress });
+}
+
+export function countPinnedNodes(doc: MindMapDocument): number {
+  let count = 0;
+  for (const n of Object.values(doc.nodes)) {
+    if ((n.dx && Math.abs(n.dx) >= 1) || (n.dy && Math.abs(n.dy) >= 1)) {
+      count++;
+    }
+  }
+  return count;
+}
+
+export function resetAllNodeOffsets(doc: MindMapDocument): MindMapDocument {
+  const nextNodes: Record<string, MindNode> = {};
+  let changed = false;
+  for (const [id, n] of Object.entries(doc.nodes)) {
+    if (n.dx !== undefined || n.dy !== undefined) {
+      const rest = { ...n };
+      delete rest.dx;
+      delete rest.dy;
+      nextNodes[id] = rest;
+      changed = true;
+    } else {
+      nextNodes[id] = n;
+    }
+  }
+  if (!changed) return doc;
+  return {
+    ...doc,
+    updatedAt: Date.now(),
+    nodes: nextNodes,
+  };
+}
+
+export interface SnapshotDiffEntry {
+  nodeId: string;
+  title: string;
+  kind: 'added' | 'removed' | 'modified';
+  changes: string[];
+}
+
+export interface SnapshotDiffResult {
+  added: SnapshotDiffEntry[];
+  removed: SnapshotDiffEntry[];
+  modified: SnapshotDiffEntry[];
+}
+
+export function computeSnapshotDiff(
+  snapshotDoc: MindMapDocument,
+  currentDoc: MindMapDocument
+): SnapshotDiffResult {
+  const added: SnapshotDiffEntry[] = [];
+  const removed: SnapshotDiffEntry[] = [];
+  const modified: SnapshotDiffEntry[] = [];
+
+  for (const [id, cur] of Object.entries(currentDoc.nodes)) {
+    const prev = snapshotDoc.nodes[id];
+    const cleanTitle = cur.text.replace(/\r?\n/g, ' ').trim() || 'Untitled';
+    if (!prev) {
+      added.push({
+        nodeId: id,
+        title: cleanTitle,
+        kind: 'added',
+        changes: ['Added topic'],
+      });
+      continue;
+    }
+
+    const changes: string[] = [];
+    if (prev.text !== cur.text) changes.push('Text edited');
+    if ((prev.notes || '') !== (cur.notes || '')) changes.push('Notes updated');
+    if (prev.progress !== cur.progress) {
+      changes.push(`Status: ${prev.progress || 'none'} → ${cur.progress || 'none'}`);
+    }
+    if (prev.priority !== cur.priority) {
+      changes.push(
+        `Priority: ${prev.priority ? `P${prev.priority}` : 'none'} → ${
+          cur.priority ? `P${cur.priority}` : 'none'
+        }`
+      );
+    }
+    if ((prev.dueDate || '') !== (cur.dueDate || '')) {
+      changes.push('Due date changed');
+    }
+    if (prev.parentId !== cur.parentId) changes.push('Moved parent');
+    if (
+      JSON.stringify(prev.tags || []) !== JSON.stringify(cur.tags || [])
+    ) {
+      changes.push('Tags updated');
+    }
+    if (prev.color !== cur.color || prev.shape !== cur.shape) {
+      changes.push('Style updated');
+    }
+    if (changes.length > 0) {
+      modified.push({
+        nodeId: id,
+        title: cleanTitle,
+        kind: 'modified',
+        changes,
+      });
+    }
+  }
+
+  for (const [id, prev] of Object.entries(snapshotDoc.nodes)) {
+    if (!currentDoc.nodes[id]) {
+      removed.push({
+        nodeId: id,
+        title: prev.text.replace(/\r?\n/g, ' ').trim() || 'Untitled',
+        kind: 'removed',
+        changes: ['Removed topic'],
+      });
+    }
+  }
+
+  return { added, removed, modified };
+}
+
+export function formatAudioDuration(seconds: number): string {
+  const safe = Math.max(0, Math.round(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+/**
+ * Computes deterministic outline/hierarchy numbers ("1", "1.1", "1.1.2", ...).
+ * Root receives '' so branch topics start cleanly at 1, 2, 3...
+ */
+export function computeHierarchyNumbers(doc: MindMapDocument): Record<string, string> {
+  const result: Record<string, string> = {};
+  const root = doc.nodes[doc.rootId];
+  if (!root) return result;
+  result[root.id] = '';
+
+  const walk = (nodeId: string, prefix: string, depth: number) => {
+    const node = doc.nodes[nodeId];
+    if (!node) return;
+    node.childrenIds.forEach((cid, idx) => {
+      if (!doc.nodes[cid]) return;
+      const num = depth === 0 ? `${idx + 1}` : `${prefix}.${idx + 1}`;
+      result[cid] = num;
+      walk(cid, num, depth + 1);
+    });
+  };
+
+  walk(doc.rootId, '', 0);
+  return result;
+}
+
+export function addSketchStroke(
+  doc: MindMapDocument,
+  stroke: Omit<SketchStroke, 'id'> & { id?: string }
+): MindMapDocument {
+  if (!stroke.points || stroke.points.length === 0) return doc;
+  const cleanStroke: SketchStroke = {
+    id: stroke.id || generateId('ink'),
+    tool: stroke.tool,
+    color: stroke.color,
+    width: Math.max(1, Math.min(48, stroke.width)),
+    opacity: stroke.opacity,
+    points: stroke.points.map((pt) => ({
+      x: Number(pt.x.toFixed(1)),
+      y: Number(pt.y.toFixed(1)),
+    })),
+  };
+  return {
+    ...doc,
+    updatedAt: Date.now(),
+    sketches: [...(doc.sketches || []), cleanStroke],
+  };
+}
+
+export function undoLastSketchStroke(doc: MindMapDocument): MindMapDocument {
+  const existing = doc.sketches || [];
+  if (existing.length === 0) return doc;
+  const next = existing.slice(0, -1);
+  return {
+    ...doc,
+    updatedAt: Date.now(),
+    sketches: next.length > 0 ? next : undefined,
+  };
+}
+
+export function clearSketchStrokes(doc: MindMapDocument): MindMapDocument {
+  if (!doc.sketches || doc.sketches.length === 0) return doc;
+  return {
+    ...doc,
+    updatedAt: Date.now(),
+    sketches: undefined,
+  };
+}
+
+export interface FlashcardItem {
+  id: string;
+  nodeId: string;
+  prompt: string;
+  breadcrumbs: string[];
+  answers: string[];
+  notes?: string;
+}
+
+/**
+ * Converts a whole map or branch subtree into Active Recall flashcards.
+ * Each parent topic with children (or notes) becomes a flashcard where its children act as the recall answer list.
+ */
+export function buildFlashcardDeck(
+  doc: MindMapDocument,
+  scopeRootId?: string
+): FlashcardItem[] {
+  const startId =
+    scopeRootId && doc.nodes[scopeRootId] ? scopeRootId : doc.rootId;
+  const cards: FlashcardItem[] = [];
+
+  const getBreadcrumbs = (nodeId: string): string[] => {
+    const chain: string[] = [];
+    let cur = doc.nodes[nodeId]?.parentId || null;
+    while (cur && doc.nodes[cur]) {
+      chain.unshift(doc.nodes[cur].text.replace(/\r?\n/g, ' ').trim());
+      cur = doc.nodes[cur].parentId;
+    }
+    return chain;
+  };
+
+  const visited = new Set<string>();
+  const walk = (nodeId: string) => {
+    if (visited.has(nodeId)) return;
+    visited.add(nodeId);
+    const node = doc.nodes[nodeId];
+    if (!node) return;
+
+    const childTexts = node.childrenIds
+      .map((cid) => doc.nodes[cid])
+      .filter(Boolean)
+      .map((c) => c.text.replace(/\r?\n/g, ' ').trim())
+      .filter(Boolean);
+
+    if (childTexts.length > 0 || (node.notes && node.notes.trim().length > 0)) {
+      cards.push({
+        id: `fc_${node.id}`,
+        nodeId: node.id,
+        prompt: node.text.replace(/\r?\n/g, ' ').trim() || 'Untitled Topic',
+        breadcrumbs: getBreadcrumbs(node.id),
+        answers:
+          childTexts.length > 0
+            ? childTexts
+            : [node.notes?.trim() || ''],
+        notes: node.notes?.trim() || undefined,
+      });
+    }
+
+    for (const cid of node.childrenIds) {
+      walk(cid);
+    }
+  };
+
+  walk(startId);
+  return cards;
+}
+
+/**
+ * Exports mindmap hierarchy to valid Mermaid `mindmap` diagram syntax.
+ */
+export function exportToMermaid(doc: MindMapDocument): string {
+  const root = doc.nodes[doc.rootId];
+  if (!root) return 'mindmap\n  root((Empty))';
+
+  const sanitize = (txt: string) =>
+    txt
+      .replace(/\r?\n/g, ' ')
+      .replace(/[()[\]{}"]/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim() || 'Untitled';
+
+  const lines: string[] = ['mindmap'];
+  lines.push(`  root((${sanitize(root.text)}))`);
+
+  const walk = (nodeId: string, depth: number) => {
+    const node = doc.nodes[nodeId];
+    if (!node) return;
+    const indent = '  '.repeat(depth + 1);
+    for (const cid of node.childrenIds) {
+      const child = doc.nodes[cid];
+      if (!child) continue;
+      lines.push(`${indent}${sanitize(child.text)}`);
+      walk(cid, depth + 1);
+    }
+  };
+
+  walk(doc.rootId, 1);
+  return `${lines.join('\n')}\n`;
+}
+
+
+
 
 

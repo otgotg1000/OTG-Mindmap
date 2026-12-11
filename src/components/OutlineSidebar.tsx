@@ -18,6 +18,7 @@ import {
 interface OutlineSidebarProps {
   doc: MindMapDocument;
   selectedIds: string[];
+  hierarchyNumbers?: Record<string, string>;
   onClose: () => void;
   onSelectAndCenter: (nodeId: string) => void;
   onUpdateText: (nodeId: string, text: string) => void;
@@ -35,6 +36,7 @@ interface OutlineSidebarProps {
 export const OutlineSidebar: React.FC<OutlineSidebarProps> = ({
   doc,
   selectedIds,
+  hierarchyNumbers,
   onClose,
   onSelectAndCenter,
   onUpdateText,
@@ -205,6 +207,11 @@ export const OutlineSidebar: React.FC<OutlineSidebarProps> = ({
               }`}
               title="Click to focus · Double-click to edit · Drag to reorder"
             >
+              {doc.autoNumbering && hierarchyNumbers?.[nodeId] && (
+                <span className="mr-1.5 text-[11px] font-semibold text-sky-400 tabular-nums">
+                  {hierarchyNumbers[nodeId]}
+                </span>
+              )}
               {node.emoji ? `${node.emoji} ` : ''}
               {node.text.replace(/\n/g, ' ')}
             </button>
@@ -272,7 +279,7 @@ export const OutlineSidebar: React.FC<OutlineSidebarProps> = ({
   return (
     <aside
       aria-label="Outline View"
-      className="no-print fixed left-4 top-16 bottom-16 z-30 w-72 hud-panel rounded-xl flex flex-col overflow-hidden"
+      className="no-print fixed left-4 top-16 bottom-16 z-30 w-72 max-md:inset-x-2 max-md:top-auto max-md:bottom-2 max-md:w-auto max-md:h-[62vh] hud-panel rounded-xl max-md:rounded-2xl flex flex-col overflow-hidden"
     >
       <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[var(--border-panel)]">
         <div className="flex items-center gap-2">

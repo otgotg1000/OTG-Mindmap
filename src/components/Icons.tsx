@@ -427,4 +427,137 @@ export const IconMapLink: React.FC<IconProps> = ({ size = 13, className }) => (
   </svg>
 );
 
+export const IconFishbone: React.FC<IconProps> = ({ size = 15, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M3 12h16" />
+    <path d="m19 9 3 3-3 3" />
+    <path d="m7 6 3 6-3 6" />
+    <path d="m12 7 2.5 5-2.5 5" />
+  </svg>
+);
+
+export const IconCalendar: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <rect x="3" y="4" width="18" height="17" rx="2" />
+    <path d="M8 2v4M16 2v4M3 10h18" />
+    <path d="M8 14h3M13 14h3M8 17.5h3" />
+  </svg>
+);
+
+export const IconFocusBranch: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <circle cx="12" cy="12" r="3" />
+    <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+  </svg>
+);
+
+export const IconBrace: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M8 3c-2 0-2 2-2 4v2c0 1.5-1 3-2.5 3 1.5 0 2.5 1.5 2.5 3v2c0 2 0 4 2 4" />
+    <path d="M16 3c2 0 2 2 2 4v2c0 1.5 1 3 2.5 3-1.5 0-2.5 1.5-2.5 3v2c0 2 0 4-2 4" />
+  </svg>
+);
+
+export const IconGroup: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <rect x="3" y="4" width="18" height="16" rx="2" strokeDasharray="3 2" />
+    <rect x="7" y="8" width="4" height="8" rx="1" />
+    <rect x="13" y="8" width="4" height="8" rx="1" />
+  </svg>
+);
+
+export const IconShieldLock: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M12 3 4 6.5v5.2c0 4.6 3.4 8.7 8 9.8 4.6-1.1 8-5.2 8-9.8V6.5L12 3Z" />
+    <path d="M9.5 11.5h5v4h-5z" />
+    <path d="M10.5 11.5v-1.2a1.5 1.5 0 0 1 3 0v1.2" />
+  </svg>
+);
+
+export const IconMic: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <rect x="9" y="2.5" width="6" height="11" rx="3" />
+    <path d="M5 10.5a7 7 0 0 0 14 0" />
+    <path d="M12 17.5V21M8.5 21h7" />
+  </svg>
+);
+
+export const IconStop: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+  </svg>
+);
+
+export const IconMovePin: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3" />
+    <path d="M2 12h20M12 2v20" />
+  </svg>
+);
+
+export const IconDiff: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M9 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4" />
+    <path d="M15 5h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-4" />
+    <path d="M12 3v18M6.5 10h2M6.5 14h2M15.5 12h2" />
+  </svg>
+);
+
+export const IconChecklist: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="m3.5 7 2 2 3.5-3.5" />
+    <path d="M12 7h8.5" />
+    <path d="m3.5 17 2 2 3.5-3.5" />
+    <path d="M12 17h8.5" />
+  </svg>
+);
+
+export const IconPreset: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M12 3l1.9 4.2 4.6.6-3.4 3.2.9 4.5L12 13.3l-4 2.2.9-4.5L5.5 7.8l4.6-.6L12 3Z" />
+    <path d="M5 20h14" />
+  </svg>
+);
+
+export const IconPen: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M12 19l7-7 3 3-7 7-3-3Z" />
+    <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5Z" />
+    <path d="M2 2l7.586 7.586" />
+    <circle cx="11" cy="11" r="1.5" />
+  </svg>
+);
+
+export const IconHighlighter: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="m9 11-6 6v3h9l3-3" />
+    <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+  </svg>
+);
+
+export const IconEraser: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+    <path d="M22 21H7M5 11l9 9" />
+  </svg>
+);
+
+export const IconFlashcards: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <rect x="6" y="4" width="14" height="12" rx="2" />
+    <path d="M4 8v10a2 2 0 0 0 2 2h10" />
+    <path d="M10 9h6M10 12h4" />
+  </svg>
+);
+
+export const IconNumbered: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M10 6h11M10 12h11M10 18h11" />
+    <path d="M4 6h1v4M4 10h2M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
+  </svg>
+);
+
+
+
+
 

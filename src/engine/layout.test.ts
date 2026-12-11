@@ -14,7 +14,7 @@ function rectsOverlap(a: PositionedNode, b: PositionedNode): boolean {
   );
 }
 
-for (const mode of ['mindmap', 'logic-right', 'logic-left', 'org'] as LayoutMode[]) {
+for (const mode of ['mindmap', 'logic-right', 'logic-left', 'org', 'fishbone'] as LayoutMode[]) {
   test(`layout mode ${mode} produces zero overlapping nodes even with multi-line children`, () => {
     let doc = { ...createSampleWelcomeMap(), layoutMode: mode };
     // Expand folded node and add dense multi-line nodes
@@ -90,3 +90,56 @@ test('nodes with embedded image reserve vertical space without overlapping neigh
   assert.equal(rectsOverlap(imgNode, plainNode), false);
 });
 
+test('layout positions summaryBrackets outside wrapped siblings and expands bounds', () => {
+  const base = createSampleWelcomeMap();
+  const withBracket = {
+    ...base,
+    summaryBrackets: [
+      {
+        id: 'sum_1',
+        parentId: 'n_kb',
+        startIndex: 0,
+        endIndex: base.nodes['n_kb'].childrenIds.length - 1,
+        label: 'Keyboard Summary',
+      },
+    ],
+  };
+  const layout = computeMindMapLayout(withBracket);
+  const brackets = layout.summaryBrackets || [];
+  assert.equal(brackets.length, 1);
+  const b = brackets[0];
+  assert.equal(b.label, 'Keyboard Summary');
+  assert.ok(b.bottomY > b.topY);
+  assert.ok(layout.bounds.minX <= b.anchorX);
+  assert.ok(layout.bounds.maxX >= b.anchorX);
+});
+
+test('manual dx/dy node offsets shift positionedNodes, recompute branches, and expand bounds', () => {
+  for (const mode of ['mindmap', 'org', 'fishbone'] as LayoutMode[]) {
+    const baseDoc = { ...createSampleWelcomeMap(), layoutMode: mode };
+    const baseLayout = computeMindMapLayout(baseDoc);
+    const baseTarget = baseLayout.positionedNodes['n_kb'];
+    const baseBranch = baseLayout.branches.find((b) => b.toId === 'n_kb');
+    assert.ok(baseTarget && baseBranch);
+
+    const pinnedDoc = {
+      ...baseDoc,
+      nodes: {
+        ...baseDoc.nodes,
+        n_kb: {
+          ...baseDoc.nodes['n_kb'],
+          dx: 120,
+          dy: -65,
+        },
+      },
+    };
+    const pinnedLayout = computeMindMapLayout(pinnedDoc);
+    const pinnedTarget = pinnedLayout.positionedNodes['n_kb'];
+    const pinnedBranch = pinnedLayout.branches.find((b) => b.toId === 'n_kb');
+    assert.ok(pinnedTarget && pinnedBranch);
+
+    assert.equal(Math.round(pinnedTarget.x - baseTarget.x), 120);
+    assert.equal(Math.round(pinnedTarget.y - baseTarget.y), -65);
+    assert.notEqual(pinnedBranch.pathD, baseBranch.pathD);
+  }
+});

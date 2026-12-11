@@ -6,6 +6,7 @@ import React, {
   useState,
 } from 'react';
 import {
+  CanvasPattern,
   CustomTemplate,
   InteractionMode,
   LayoutDensity,
@@ -19,10 +20,16 @@ import {
   ThemeMode,
   ViewportState,
 } from './types/mindmap';
-import { getThemePreset, THEME_PRESETS } from './engine/colors';
+import { BRANCH_PALETTE, getThemePreset, THEME_PRESETS } from './engine/colors';
 import { computeMindMapLayout } from './engine/layout';
 import { compressImageFileToDataUrl } from './engine/imageUtils';
-import { exportMapAsHtml, exportMapAsOpml, exportTasksAsCsvFile } from './engine/export';
+import {
+  exportMapAsDeckHtml,
+  exportMapAsHtml,
+  exportMapAsMermaid,
+  exportMapAsOpml,
+  exportTasksAsCsvFile,
+} from './engine/export';
 import { createSampleWelcomeMap } from './engine/sampleMap';
 import {
   deleteCustomTemplate,
@@ -42,25 +49,34 @@ import {
   addCrossLink,
   addInboxItem,
   addSiblingNode,
+  addSketchStroke,
   addStickyNote,
+  addSummaryBracket,
   applyStyleToBranch,
   applyStyleToSiblings,
   autoBalanceSides,
+  batchUpdateNodes,
+  buildHoistedDocument,
   buildPresentationSequence,
+  clearSketchStrokes,
   cloneSubtreeSnapshot,
   collapseToDepth,
   collectAllTags,
   computeFilterMatchIds,
+  computeHierarchyNumbers,
+  countPinnedNodes,
   cycleNodeProgress,
   deleteCrossLink,
   deleteInboxItem,
   deleteNodes,
   deleteStickyNote,
+  deleteSummaryBracket,
   duplicateSubtree,
   expandAncestors,
   exportSubtreeAsIndentedText,
   findAndReplaceInMap,
   generateId,
+  groupNodesIntoParent,
   insertBulletListAsChildren,
   instantiateCustomTemplate,
   KanbanColumnId,
@@ -70,9 +86,12 @@ import {
   promoteInboxItemToNode,
   reorderSibling,
   reparentNode,
+  resetAllNodeOffsets,
   sanitizeTemplateDoc,
   SubtreeSnapshot,
   toggleCollapse,
+  toggleNodeTextCheckbox,
+  undoLastSketchStroke,
   updateCrossLink,
   updateNode,
   updateStickyNote,
@@ -97,19 +116,27 @@ import { NotesDrawer } from './components/NotesDrawer';
 import { FocusTimerWidget } from './components/FocusTimerWidget';
 import { InboxDrawer } from './components/InboxDrawer';
 import { InsightsModal } from './components/InsightsModal';
+import { TimelineModal } from './components/TimelineModal';
+import { FlashcardsModal } from './components/FlashcardsModal';
 import {
   IconBalance,
   IconBoundary,
+  IconCalendar,
   IconChart,
   IconChild,
   IconClock,
+  IconClose,
   IconCrosshair,
   IconCursor,
   IconDownload,
   IconFilter,
+  IconFishbone,
   IconFit,
+  IconFlashcards,
   IconFocus,
+  IconFocusBranch,
   IconFolders,
+  IconGroup,
   IconHand,
   IconHelp,
   IconHistory,
@@ -122,10 +149,12 @@ import {
   IconLogo,
   IconMapLayout,
   IconMinus,
+  IconMovePin,
   IconNote,
   IconOrgLayout,
   IconOutline,
   IconPalette,
+  IconPen,
   IconPlay,
   IconPlus,
   IconRedo,
@@ -142,6 +171,9 @@ export default function App() {
   const initialPrefs = useMemo(() => loadPreferences(), []);
   const [theme, setTheme] = useState<ThemeMode>(initialPrefs.theme);
   const [density, setDensity] = useState<LayoutDensity>(initialPrefs.density);
+  const [canvasPattern, setCanvasPattern] = useState<CanvasPattern>(
+    initialPrefs.canvasPattern
+  );
   const [maps, setMaps] = useState<MindMapDocument[]>(() => [
     createSampleWelcomeMap(),
   ]);
@@ -208,6 +240,9 @@ export default function App() {
   const [timerOpen, setTimerOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [insightsOpen, setInsightsOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [flashcardsOpen, setFlashcardsOpen] = useState(false);
+  const [hoistNodeId, setHoistNodeId] = useState<string | null>(null);
   const [printOutlineActive, setPrintOutlineActive] = useState(false);
   const [customTemplates, setCustomTemplates] = useState<CustomTemplate[]>([]);
 
@@ -265,10 +300,14 @@ export default function App() {
     savePreferences({ theme });
   }, [theme]);
 
-  // Persist layout density preference
+  // Persist layout density & canvas pattern preferences
   useEffect(() => {
     savePreferences({ density });
   }, [density]);
+
+  useEffect(() => {
+    savePreferences({ canvasPattern });
+  }, [canvasPattern]);
 
   // Close Top-Right popovers when clicking outside
   const topRightHudRef = useRef<HTMLDivElement>(null);
@@ -377,22 +416,44 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [doc]);
 
+  // Clear invalid hoist branch if deleted or undone
+  useEffect(() => {
+    if (hoistNodeId && (!doc.nodes[hoistNodeId] || hoistNodeId === doc.rootId)) {
+      setHoistNodeId(null);
+    }
+  }, [doc.nodes, doc.rootId, hoistNodeId]);
+
+  const hoisted = useMemo(
+    () => buildHoistedDocument(doc, hoistNodeId),
+    [doc, hoistNodeId]
+  );
+  const effectiveDoc = hoisted.doc;
+
   // Compute collision-free layout
   const layout = useMemo(
-    () => computeMindMapLayout(doc, measuredSizes, density),
-    [doc, measuredSizes, density]
+    () => computeMindMapLayout(effectiveDoc, measuredSizes, density),
+    [effectiveDoc, measuredSizes, density]
   );
 
   // Filter & tags calculation
   const allMapTags = useMemo(() => collectAllTags(doc), [doc]);
   const filterResult = useMemo(
-    () => computeFilterMatchIds(doc, filter),
-    [doc, filter]
+    () => computeFilterMatchIds(effectiveDoc, filter),
+    [effectiveDoc, filter]
   );
   const activeFilterCount =
     (filter.priority !== undefined ? 1 : 0) +
     (filter.progress !== undefined ? 1 : 0) +
     (filter.tag ? 1 : 0);
+  const pinnedCount = useMemo(() => countPinnedNodes(doc), [doc]);
+  const hierarchyNumbers = useMemo(
+    () => (effectiveDoc.autoNumbering ? computeHierarchyNumbers(effectiveDoc) : {}),
+    [effectiveDoc]
+  );
+  const outlineNumbers = useMemo(
+    () => (doc.autoNumbering ? computeHierarchyNumbers(doc) : {}),
+    [doc]
+  );
 
   // Merge DOM node measurements only when dimensions actually differ by >= 2px
   const handleMeasuredSizes = useCallback(
@@ -476,6 +537,35 @@ export default function App() {
       });
     },
     [animateViewportTo, canvasSize.height, canvasSize.width, layout.positionedNodes]
+  );
+
+  const pendingHoistFitRef = useRef(false);
+  useEffect(() => {
+    if (!pendingHoistFitRef.current) return;
+    pendingHoistFitRef.current = false;
+    fitToScreen();
+  }, [fitToScreen, hoistNodeId]);
+
+  const handleHoistNode = useCallback(
+    (targetId: string | null) => {
+      if (!targetId || targetId === doc.rootId || !doc.nodes[targetId]) {
+        if (hoistNodeId !== null) {
+          pendingHoistFitRef.current = true;
+          setHoistNodeId(null);
+          setSelectedIds([doc.rootId]);
+          setMeasuredSizes({});
+          notify('Exited Branch Focus');
+        }
+        return;
+      }
+      pendingHoistFitRef.current = true;
+      setHoistNodeId(targetId);
+      setSelectedIds([targetId]);
+      setSelectedCrossLinkId(null);
+      setMeasuredSizes({});
+      notify(`Focused on "${doc.nodes[targetId].text.split('\n')[0]}"`);
+    },
+    [doc.nodes, doc.rootId, hoistNodeId, notify]
   );
 
   const panToWorldPoint = useCallback(
@@ -645,6 +735,9 @@ export default function App() {
 
   const handleJumpToNode = useCallback(
     (nodeId: string) => {
+      if (hoistNodeId && !effectiveDoc.nodes[nodeId]) {
+        setHoistNodeId(null);
+      }
       const expanded = expandAncestors(doc, nodeId);
       if (expanded !== doc) setDoc(expanded, false);
       setSelectedIds([nodeId]);
@@ -653,7 +746,7 @@ export default function App() {
         centerOnNode(nodeId, Math.max(0.85, vpCurrentRef.current.zoom));
       });
     },
-    [centerOnNode, doc, setDoc]
+    [centerOnNode, doc, effectiveDoc.nodes, hoistNodeId, setDoc]
   );
 
   // Presentation Walkthrough Sequence & Controls
@@ -739,6 +832,7 @@ export default function App() {
       setSelectedIds([restoredDoc.rootId]);
       setSelectedCrossLinkId(null);
       setEditingNodeId(null);
+      setHoistNodeId(null);
       setMeasuredSizes({});
       const updated = await getMapSnapshots(doc.id);
       setSnapshots(updated);
@@ -770,6 +864,7 @@ export default function App() {
       setSelectedCrossLinkId(null);
       setEditingNodeId(null);
       setPresentationIdx(null);
+      setHoistNodeId(null);
       setFilter({});
       setMeasuredSizes({});
     },
@@ -792,6 +887,7 @@ export default function App() {
       setSelectedIds([fresh.rootId]);
       setSelectedCrossLinkId(null);
       setPresentationIdx(null);
+      setHoistNodeId(null);
       setFilter({});
       setMeasuredSizes({});
       notify(`Created "${fresh.title}"`);
@@ -822,6 +918,7 @@ export default function App() {
       setSelectedIds([fresh.rootId]);
       setSelectedCrossLinkId(null);
       setPresentationIdx(null);
+      setHoistNodeId(null);
       setFilter({});
       setMeasuredSizes({});
       notify(`Created "${fresh.title}" from "${tpl.name}"`);
@@ -896,6 +993,7 @@ export default function App() {
       setSelectedIds([unique.rootId]);
       setSelectedCrossLinkId(null);
       setPresentationIdx(null);
+      setHoistNodeId(null);
       setFilter({});
       setMeasuredSizes({});
     },
@@ -925,6 +1023,7 @@ export default function App() {
       setSelectedIds([first.rootId]);
       setSelectedCrossLinkId(null);
       setPresentationIdx(null);
+      setHoistNodeId(null);
       setMeasuredSizes({});
     },
     [doc, resetDoc]
@@ -1092,6 +1191,14 @@ export default function App() {
           setInsightsOpen(false);
           return;
         }
+        if (timelineOpen) {
+          setTimelineOpen(false);
+          return;
+        }
+        if (flashcardsOpen) {
+          setFlashcardsOpen(false);
+          return;
+        }
         if (inboxOpen) {
           setInboxOpen(false);
           return;
@@ -1116,7 +1223,9 @@ export default function App() {
         findReplaceOpen ||
         kanbanOpen ||
         notesDrawerOpen ||
-        insightsOpen
+        insightsOpen ||
+        timelineOpen ||
+        flashcardsOpen
       ) {
         return;
       }
@@ -1275,7 +1384,7 @@ export default function App() {
     handleDeleteSelection,
     historyOpen,
     inboxOpen,
-    insightsOpen,
+        insightsOpen,
     isLocked,
     isPresenting,
     kanbanOpen,
@@ -1292,6 +1401,7 @@ export default function App() {
     setDoc,
     shortcutsOpen,
     startPresentation,
+    timelineOpen,
     undo,
   ]);
 
@@ -1309,7 +1419,8 @@ export default function App() {
         historyOpen ||
         findReplaceOpen ||
         kanbanOpen ||
-        insightsOpen
+        insightsOpen ||
+        timelineOpen
       ) {
         return;
       }
@@ -1414,6 +1525,103 @@ export default function App() {
         run: () => setKanbanOpen(true),
       },
       {
+        id: 'timeline',
+        label: 'Open Timeline & Schedule',
+        run: () => setTimelineOpen(true),
+      },
+      {
+        id: 'layout-fishbone',
+        label: 'Layout: Fishbone (Ishikawa)',
+        run: () => setDoc({ ...doc, layoutMode: 'fishbone', updatedAt: Date.now() }),
+      },
+      {
+        id: 'hoist-branch',
+        label: hoistNodeId ? 'Exit Branch Focus' : 'Focus into Selected Branch (Drill-Down)',
+        run: () =>
+          handleHoistNode(
+            hoistNodeId === primarySelectedId ? null : primarySelectedId
+          ),
+      },
+      ...(selectedIds.length >= 2 && !isLocked
+        ? [
+            {
+              id: 'batch-group',
+              label: `Group ${selectedIds.length} Selected Nodes into Parent`,
+              run: () => {
+                const { doc: next, newParentId } = groupNodesIntoParent(
+                  doc,
+                  selectedIds,
+                  'Group'
+                );
+                if (newParentId) {
+                  setDoc(next);
+                  setSelectedIds([newParentId]);
+                  setEditingNodeId(newParentId);
+                }
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'toggle-auto-rollup',
+        label: doc.autoRollupProgress
+          ? 'Disable Auto-Rollup Parent Progress'
+          : 'Enable Auto-Rollup Parent Progress',
+        run: () => {
+          const nextVal = !doc.autoRollupProgress;
+          setDoc({ ...doc, autoRollupProgress: nextVal, updatedAt: Date.now() });
+          notify(
+            nextVal
+              ? 'Auto-rollup parent progress enabled'
+              : 'Auto-rollup parent progress disabled'
+          );
+        },
+      },
+      {
+        id: 'toggle-auto-numbering',
+        label: doc.autoNumbering
+          ? 'Disable Automatic Hierarchy Numbering (1.1.2)'
+          : 'Enable Automatic Hierarchy Numbering (1.1.2)',
+        run: () => {
+          const nextVal = !doc.autoNumbering;
+          setDoc({ ...doc, autoNumbering: nextVal, updatedAt: Date.now() });
+          notify(
+            nextVal
+              ? 'Automatic hierarchy numbering enabled'
+              : 'Automatic hierarchy numbering disabled'
+          );
+        },
+      },
+      {
+        id: 'mode-draw',
+        label:
+          interactionMode === 'draw'
+            ? 'Exit Freehand Draw Mode'
+            : 'Switch to Freehand Draw & Highlighter Mode',
+        run: () =>
+          setInteractionMode((m) => (m === 'draw' ? 'select' : 'draw')),
+      },
+      {
+        id: 'open-flashcards',
+        label: 'Open Active Recall Flashcards Study',
+        run: () => setFlashcardsOpen(true),
+      },
+      {
+        id: 'pattern-dots',
+        label: 'Canvas Pattern: Dots',
+        run: () => setCanvasPattern('dots'),
+      },
+      {
+        id: 'pattern-grid',
+        label: 'Canvas Pattern: Grid',
+        run: () => setCanvasPattern('grid'),
+      },
+      {
+        id: 'pattern-blank',
+        label: 'Canvas Pattern: Blank Solid',
+        run: () => setCanvasPattern('blank'),
+      },
+      {
         id: 'notes-drawer',
         label: 'Open Rich Markdown Notes Editor',
         run: () => setNotesDrawerOpen(true),
@@ -1445,6 +1653,22 @@ export default function App() {
         run: () => {
           exportMapAsHtml(doc, theme);
           notify('Exported standalone HTML report (.html)');
+        },
+      },
+      {
+        id: 'export-deck',
+        label: 'Export Interactive HTML Slide Deck (.html)',
+        run: () => {
+          exportMapAsDeckHtml(doc, theme);
+          notify('Exported interactive Slide Deck (.html)');
+        },
+      },
+      {
+        id: 'export-mermaid',
+        label: 'Export Mermaid Mindmap (.mmd)',
+        run: () => {
+          exportMapAsMermaid(doc);
+          notify('Exported Mermaid (.mmd)');
         },
       },
       {
@@ -1494,6 +1718,22 @@ export default function App() {
         label: 'Center on Root Node',
         run: () => centerOnNode(doc.rootId, 1),
       },
+      ...(pinnedCount > 0
+        ? [
+            {
+              id: 'reset-pins',
+              label: `Reset All Pinned Node Positions (${pinnedCount})`,
+              run: () => {
+                if (isLocked) {
+                  notifyLocked();
+                  return;
+                }
+                setDoc(resetAllNodeOffsets(doc));
+                notify('Reset all manually pinned node positions');
+              },
+            },
+          ]
+        : []),
       {
         id: 'outline',
         label: outlineOpen ? 'Hide Outline View' : 'Open Outline View',
@@ -1548,13 +1788,18 @@ export default function App() {
       focusMode,
       handleAddStickyNoteAtCenter,
       handleAutoBalance,
+      handleHoistNode,
       handleSaveCurrentAsTemplate,
       handleToggleLock,
+      hoistNodeId,
       inboxOpen,
       inspectorOpen,
       isLocked,
       notify,
       outlineOpen,
+      pinnedCount,
+      primarySelectedId,
+      selectedIds,
       setDoc,
       startPresentation,
       theme,
@@ -1636,6 +1881,27 @@ export default function App() {
     const isRoot = node.id === doc.rootId;
 
     return [
+      ...(selectedIds.length >= 2 && !isLocked
+        ? [
+            {
+              id: 'group-selected',
+              label: `Group ${selectedIds.length} Selected into Parent`,
+              onSelect: () => {
+                const { doc: next, newParentId } = groupNodesIntoParent(
+                  doc,
+                  selectedIds,
+                  'Group'
+                );
+                if (newParentId) {
+                  setDoc(next);
+                  setSelectedIds([newParentId]);
+                  setEditingNodeId(newParentId);
+                  notify('Grouped selected nodes');
+                }
+              },
+            } as ContextMenuItem,
+          ]
+        : []),
       {
         id: 'edit',
         label: 'Edit Node Text',
@@ -1656,6 +1922,16 @@ export default function App() {
         shortcut: 'Enter',
         disabled: isLocked || isRoot,
         onSelect: () => handleAddSibling(node.id),
+      },
+      {
+        id: 'hoist-branch',
+        label:
+          hoistNodeId === node.id
+            ? 'Exit Branch Focus'
+            : 'Focus Branch (Drill-Down)',
+        disabled: isRoot,
+        onSelect: () =>
+          handleHoistNode(hoistNodeId === node.id ? null : node.id),
       },
       {
         id: 'duplicate',
@@ -1821,9 +2097,12 @@ export default function App() {
     handleAddSibling,
     handleAddStickyNoteAtCenter,
     handleAutoBalance,
+    handleHoistNode,
+    hoistNodeId,
     isLocked,
     notify,
     outlineOpen,
+    selectedIds,
     setDoc,
     startPresentation,
   ]);
@@ -1838,9 +2117,10 @@ export default function App() {
     >
       {/* Main Infinite Canvas */}
       <CanvasViewport
-        doc={doc}
+        doc={effectiveDoc}
         layout={layout}
         theme={theme}
+        canvasPattern={canvasPattern}
         viewport={viewport}
         onViewportChange={setViewport}
         selectedIds={selectedIds}
@@ -1850,6 +2130,7 @@ export default function App() {
         focusMode={focusMode || isPresenting}
         readOnly={isLocked}
         filterActiveIds={filterResult?.activeIds ?? null}
+        hierarchyNumbers={hierarchyNumbers}
         linkingFromId={linkingFromId}
         onSelectNodes={(ids, crossLinkId = null) => {
           setSelectedIds(ids);
@@ -1868,6 +2149,62 @@ export default function App() {
         onCommitEdit={handleCommitEdit}
         onCancelEdit={() => setEditingNodeId(null)}
         onToggleCollapse={(id) => setDoc(toggleCollapse(doc, id))}
+        onToggleChecklistLine={(id, lineIdx) => {
+          if (isLocked) {
+            notifyLocked();
+            return;
+          }
+          setDoc(toggleNodeTextCheckbox(doc, id, lineIdx));
+        }}
+        onMoveNodeOffset={(id, dx, dy) => {
+          if (isLocked) {
+            notifyLocked();
+            return;
+          }
+          const cleanDx = Math.abs(dx) < 2 ? undefined : Math.round(dx);
+          const cleanDy = Math.abs(dy) < 2 ? undefined : Math.round(dy);
+          setDoc(updateNode(doc, id, { dx: cleanDx, dy: cleanDy }));
+        }}
+        onQuickAddChild={(parentId) => handleAddChild(parentId)}
+        onQuickUpdateNode={(id, patch) => {
+          if (isLocked) {
+            notifyLocked();
+            return;
+          }
+          setDoc(updateNode(doc, id, patch));
+        }}
+        onQuickDeleteNode={(id) => {
+          if (isLocked) {
+            notifyLocked();
+            return;
+          }
+          if (id === doc.rootId) return;
+          const { doc: next, nextSelectedId } = deleteNodes(doc, [id]);
+          setDoc(next);
+          setSelectedIds([nextSelectedId]);
+        }}
+        onAddSketchStroke={(stroke) => {
+          if (isLocked) {
+            notifyLocked();
+            return;
+          }
+          setDoc(addSketchStroke(doc, stroke));
+        }}
+        onUndoSketchStroke={() => {
+          if (isLocked) {
+            notifyLocked();
+            return;
+          }
+          setDoc(undoLastSketchStroke(doc));
+        }}
+        onClearSketches={() => {
+          if (isLocked) {
+            notifyLocked();
+            return;
+          }
+          setDoc(clearSketchStrokes(doc));
+          notify('Cleared freehand ink');
+        }}
         onCycleProgress={(id) => {
           if (isLocked) {
             notifyLocked();
@@ -1936,6 +2273,12 @@ export default function App() {
           setSelectedIds([nodeId]);
           setSelectedCrossLinkId(null);
           setNotesDrawerOpen(true);
+        }}
+        onOpenVoiceInspector={(nodeId) => {
+          setSelectedIds([nodeId]);
+          setSelectedCrossLinkId(null);
+          setInspectorTab('notes');
+          setInspectorOpen(true);
         }}
         onContextMenuNode={(nodeId, x, y) => {
           setSelectedIds([nodeId]);
@@ -2037,6 +2380,32 @@ export default function App() {
               </button>
               <button
                 type="button"
+                title="Freeform Move & Pin Mode (or Alt+Drag)"
+                aria-label="Freeform Move Mode"
+                onClick={() => setInteractionMode('move')}
+                className={`p-1.5 rounded-md transition-colors ${
+                  interactionMode === 'move'
+                    ? 'bg-[var(--bg-panel-solid)] text-amber-400 shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <IconMovePin size={13} />
+              </button>
+              <button
+                type="button"
+                title="Freehand Sketch & Highlighter Ink"
+                aria-label="Freehand Draw Mode"
+                onClick={() => setInteractionMode('draw')}
+                className={`p-1.5 rounded-md transition-colors ${
+                  interactionMode === 'draw'
+                    ? 'bg-[var(--bg-panel-solid)] text-rose-400 shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <IconPen size={13} />
+              </button>
+              <button
+                type="button"
                 title="Pan Canvas Mode"
                 aria-label="Pan Mode"
                 onClick={() => setInteractionMode('pan')}
@@ -2059,6 +2428,7 @@ export default function App() {
                   { id: 'logic-right', label: 'Logic Right', short: 'Right', Icon: IconLogicLayout },
                   { id: 'logic-left', label: 'Logic Left', short: 'Left', Icon: IconLogicLayout },
                   { id: 'org', label: 'Org Chart', short: 'Org', Icon: IconOrgLayout },
+                  { id: 'fishbone', label: 'Fishbone', short: 'Bone', Icon: IconFishbone },
                 ] as { id: LayoutMode; label: string; short: string; Icon: React.FC<{ size?: number; className?: string }> }[]
               ).map(({ id, label, short, Icon }) => (
                 <button
@@ -2199,13 +2569,13 @@ export default function App() {
           {/* TOP-RIGHT: Outline / Search / Filter / Appearance / Find-Replace / History / Inspector / Present / Export / Shortcuts */}
           <div
             ref={topRightHudRef}
-            className="pointer-events-auto relative flex items-center gap-0.5 hud-panel rounded-xl px-1.5 py-1.5 shrink-0"
+            className="pointer-events-auto relative flex items-center gap-0.5 hud-panel rounded-xl px-1.5 py-1.5 shrink-0 max-md:max-w-[calc(100vw-165px)]"
           >
             {!isInstalled && isInstallable && (
               <button
                 type="button"
                 onClick={install}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 text-white transition-colors whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 text-white transition-colors whitespace-nowrap shrink-0"
               >
                 <IconInstall size={13} />
                 <span>Install</span>
@@ -2215,7 +2585,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIosInstallOpen(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-sky-400 hover:bg-[var(--bg-panel-hover)] whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-sky-400 hover:bg-[var(--bg-panel-hover)] whitespace-nowrap shrink-0"
               >
                 <IconInstall size={13} />
                 <span>Install</span>
@@ -2228,7 +2598,7 @@ export default function App() {
               aria-expanded={inboxOpen}
               title="Brainstorm Inbox (Quick Capture)"
               onClick={() => setInboxOpen((v) => !v)}
-              className={`relative p-1.5 rounded-lg transition-colors ${
+              className={`hidden md:inline-flex relative p-1.5 rounded-lg transition-colors ${
                 inboxOpen
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]'
@@ -2248,7 +2618,7 @@ export default function App() {
               title="Add Floating Sticky Note"
               disabled={isLocked}
               onClick={handleAddStickyNoteAtCenter}
-              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)] disabled:opacity-40"
+              className="hidden md:inline-flex p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)] disabled:opacity-40"
             >
               <IconStickyNote size={14} />
             </button>
@@ -2259,7 +2629,7 @@ export default function App() {
               aria-expanded={insightsOpen}
               title="Map Insights & Analytics"
               onClick={() => setInsightsOpen(true)}
-              className={`p-1.5 rounded-lg transition-colors ${
+              className={`hidden md:inline-flex p-1.5 rounded-lg transition-colors ${
                 insightsOpen
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]'
@@ -2289,7 +2659,7 @@ export default function App() {
               aria-expanded={kanbanOpen}
               title="Kanban Task Board"
               onClick={() => setKanbanOpen(true)}
-              className={`p-1.5 rounded-lg transition-colors ${
+              className={`hidden md:inline-flex p-1.5 rounded-lg transition-colors ${
                 kanbanOpen
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]'
@@ -2300,11 +2670,26 @@ export default function App() {
 
             <button
               type="button"
+              aria-label="Open Timeline Schedule"
+              aria-expanded={timelineOpen}
+              title="Timeline & Due Dates Schedule"
+              onClick={() => setTimelineOpen(true)}
+              className={`hidden md:inline-flex p-1.5 rounded-lg transition-colors ${
+                timelineOpen
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]'
+              }`}
+            >
+              <IconCalendar size={14} />
+            </button>
+
+            <button
+              type="button"
               aria-label="Open Notes Editor"
               aria-expanded={notesDrawerOpen}
               title="Rich Markdown Notes Editor"
               onClick={() => setNotesDrawerOpen(true)}
-              className={`p-1.5 rounded-lg transition-colors ${
+              className={`hidden md:inline-flex p-1.5 rounded-lg transition-colors ${
                 notesDrawerOpen
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]'
@@ -2319,7 +2704,7 @@ export default function App() {
               aria-expanded={timerOpen}
               title="Focus / Pomodoro Timer"
               onClick={() => setTimerOpen((v) => !v)}
-              className={`p-1.5 rounded-lg transition-colors ${
+              className={`hidden md:inline-flex p-1.5 rounded-lg transition-colors ${
                 timerOpen
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]'
@@ -2344,7 +2729,7 @@ export default function App() {
               title="Find & Replace (Ctrl+H)"
               disabled={isLocked}
               onClick={() => setFindReplaceOpen(true)}
-              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)] disabled:opacity-40"
+              className="hidden md:inline-flex p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)] disabled:opacity-40"
             >
               <IconReplace size={14} />
             </button>
@@ -2355,7 +2740,7 @@ export default function App() {
               aria-pressed={isLocked}
               title={isLocked ? 'Locked (Read-Only) — Click to Unlock' : 'Lock Map (Read-Only)'}
               onClick={handleToggleLock}
-              className={`p-1.5 rounded-lg transition-colors ${
+              className={`hidden sm:inline-flex p-1.5 rounded-lg transition-colors ${
                 isLocked
                   ? 'bg-amber-500/20 text-amber-400'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]'
@@ -2373,7 +2758,7 @@ export default function App() {
                 setFilterOpen((v) => !v);
                 setAppearanceOpen(false);
               }}
-              className={`relative p-1.5 rounded-lg transition-colors ${
+              className={`hidden md:inline-flex relative p-1.5 rounded-lg transition-colors ${
                 filterOpen || activeFilterCount > 0
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]'
@@ -2410,7 +2795,7 @@ export default function App() {
               aria-label="Version History"
               title="Version History Snapshots"
               onClick={() => setHistoryOpen(true)}
-              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]"
+              className="hidden sm:inline-flex p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]"
             >
               <IconHistory size={14} />
             </button>
@@ -2432,10 +2817,20 @@ export default function App() {
 
             <button
               type="button"
+              title="Active Recall Flashcards Study"
+              aria-label="Open Flashcards Study"
+              onClick={() => setFlashcardsOpen(true)}
+              className="hidden md:inline-flex p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-sky-400 hover:bg-[var(--bg-panel-hover)]"
+            >
+              <IconFlashcards size={14} />
+            </button>
+
+            <button
+              type="button"
               title="Start Presentation Walkthrough (F5)"
               aria-label="Start Presentation"
               onClick={startPresentation}
-              className="p-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]"
+              className="hidden md:inline-flex p-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]"
             >
               <IconPlay size={13} className="text-[var(--accent-primary)]" />
             </button>
@@ -2456,7 +2851,7 @@ export default function App() {
               title="Keyboard Shortcuts (?)"
               aria-label="Keyboard Shortcuts"
               onClick={() => setShortcutsOpen(true)}
-              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]"
+              className="hidden md:inline-flex p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]"
             >
               <IconHelp size={14} />
             </button>
@@ -2531,6 +2926,106 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div className="pt-2.5 border-t border-[var(--border-panel)]">
+                  <div className="text-[11px] font-semibold text-[var(--text-secondary)] mb-1.5">
+                    Canvas Background
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'dots', label: 'Dots' },
+                        { id: 'grid', label: 'Grid' },
+                        { id: 'blank', label: 'Blank' },
+                      ] as { id: CanvasPattern; label: string }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setCanvasPattern(opt.id)}
+                        className={`py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                          canvasPattern === opt.id
+                            ? 'bg-[var(--accent-soft)] border-[var(--accent-primary)] text-[var(--text-primary)]'
+                            : 'border-[var(--border-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="pt-2.5 border-t border-[var(--border-panel)] flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                      Auto-Rollup Progress
+                    </div>
+                    <div className="text-[10px] text-[var(--text-muted)]">
+                      Compute parent % from child tasks
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(doc.autoRollupProgress)}
+                    aria-label="Toggle Auto-Rollup Parent Progress"
+                    onClick={() => {
+                      if (isLocked) {
+                        notifyLocked();
+                        return;
+                      }
+                      const nextVal = !doc.autoRollupProgress;
+                      setDoc({
+                        ...doc,
+                        autoRollupProgress: nextVal,
+                        updatedAt: Date.now(),
+                      });
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                      doc.autoRollupProgress
+                        ? 'bg-emerald-500/20 border-emerald-500 text-emerald-500'
+                        : 'border-[var(--border-panel)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {doc.autoRollupProgress ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                <div className="pt-2.5 border-t border-[var(--border-panel)] flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                      Auto-Numbering (1.1.2)
+                    </div>
+                    <div className="text-[10px] text-[var(--text-muted)]">
+                      Show hierarchy numbers on nodes & outline
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(doc.autoNumbering)}
+                    aria-label="Toggle Auto-Numbering"
+                    onClick={() => {
+                      if (isLocked) {
+                        notifyLocked();
+                        return;
+                      }
+                      const nextVal = !doc.autoNumbering;
+                      setDoc({
+                        ...doc,
+                        autoNumbering: nextVal,
+                        updatedAt: Date.now(),
+                      });
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                      doc.autoNumbering
+                        ? 'bg-sky-500/20 border-sky-500 text-sky-400'
+                        : 'border-[var(--border-panel)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {doc.autoNumbering ? 'On' : 'Off'}
+                  </button>
                 </div>
               </div>
             )}
@@ -2696,6 +3191,77 @@ export default function App() {
         </header>
       )}
 
+      {/* Branch Drill-Down Breadcrumb Bar */}
+      {!focusMode && !isPresenting && hoisted.breadcrumbs.length > 1 && (
+        <nav
+          aria-label="Branch Focus Breadcrumbs"
+          className="no-print fixed top-16 left-3 z-20 hud-panel rounded-xl px-2.5 py-1.5 flex items-center gap-1 text-xs shadow-lg max-w-[calc(100vw-24px)] overflow-x-auto"
+        >
+          <IconFocusBranch
+            size={13}
+            className="text-[var(--accent-primary)] shrink-0 mr-0.5"
+          />
+          {hoisted.breadcrumbs.map((crumb, idx) => {
+            const isLast = idx === hoisted.breadcrumbs.length - 1;
+            return (
+              <React.Fragment key={crumb.id}>
+                {idx > 0 && (
+                  <span className="text-[var(--text-muted)] px-0.5">/</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    idx === 0 ? handleHoistNode(null) : handleHoistNode(crumb.id)
+                  }
+                  className={`px-1.5 py-0.5 rounded-md truncate max-w-[140px] transition-colors ${
+                    isLast
+                      ? 'font-semibold text-[var(--text-primary)] bg-[var(--accent-soft)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]'
+                  }`}
+                >
+                  {crumb.label}
+                </button>
+              </React.Fragment>
+            );
+          })}
+          <span className="h-3.5 w-px bg-[var(--border-panel)] mx-1 shrink-0" />
+          <button
+            type="button"
+            aria-label="Exit Branch Focus"
+            onClick={() => handleHoistNode(null)}
+            className="px-2 py-0.5 rounded-md text-[11px] font-semibold text-sky-400 hover:bg-[var(--bg-panel-hover)] whitespace-nowrap shrink-0"
+          >
+            Exit Focus
+          </button>
+        </nav>
+      )}
+
+      {/* Pinned Offsets Reset Chip */}
+      {!focusMode && !isPresenting && pinnedCount > 0 && (
+        <div
+          className={`no-print fixed top-16 z-20 hud-panel rounded-xl px-2.5 py-1 flex items-center gap-2 text-[11px] shadow-lg transition-all ${
+            inspectorOpen ? 'right-4 md:right-[348px]' : 'right-4'
+          }`}
+        >
+          <IconMovePin size={12} className="text-amber-400 shrink-0" />
+          <span className="text-[var(--text-secondary)] tabular-nums">
+            {pinnedCount} pinned
+          </span>
+          {!isLocked && (
+            <button
+              type="button"
+              onClick={() => {
+                setDoc(resetAllNodeOffsets(doc));
+                notify('Reset all pinned positions to auto-layout');
+              }}
+              className="font-semibold text-[var(--accent-primary)] hover:underline whitespace-nowrap"
+            >
+              Reset Layout
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Active Spotlight Filter Chip */}
       {!focusMode && !isPresenting && filterResult && (
         <div className="no-print fixed top-16 left-1/2 -translate-x-1/2 z-20 hud-panel rounded-xl px-3 py-1.5 flex items-center gap-2.5 text-xs">
@@ -2710,6 +3276,74 @@ export default function App() {
             className="text-[11px] font-semibold text-[var(--accent-primary)] hover:underline"
           >
             Clear
+          </button>
+        </div>
+      )}
+
+      {/* Mobile Touch Ergonomics Quick-Action Dock (< 768px) */}
+      {!focusMode && !isPresenting && (
+        <div
+          aria-label="Mobile Quick Actions"
+          className="no-print md:hidden fixed bottom-16 right-3 z-20 hud-panel rounded-xl px-1.5 py-1 flex items-center gap-1 shadow-xl"
+        >
+          <button
+            type="button"
+            disabled={isLocked}
+            title="Add Child Node"
+            aria-label="Mobile Add Child Node"
+            onClick={() => handleAddChild(primarySelectedId)}
+            className="p-2 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)] disabled:opacity-40"
+          >
+            <IconChild size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={isLocked || primarySelectedId === doc.rootId}
+            title="Add Sibling Node"
+            aria-label="Mobile Add Sibling Node"
+            onClick={() => handleAddSibling(primarySelectedId)}
+            className="p-2 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)] disabled:opacity-40"
+          >
+            <IconSibling size={14} />
+          </button>
+          <button
+            type="button"
+            title={
+              interactionMode === 'move'
+                ? 'Switch to Select Mode'
+                : 'Switch to Freeform Move Mode'
+            }
+            aria-label="Mobile Toggle Move Mode"
+            onClick={() =>
+              setInteractionMode((m) => (m === 'move' ? 'select' : 'move'))
+            }
+            className={`p-2 rounded-lg transition-colors ${
+              interactionMode === 'move'
+                ? 'bg-[var(--accent-soft)] text-amber-400'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <IconMovePin size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={!canUndo}
+            title="Undo"
+            aria-label="Mobile Undo"
+            onClick={undo}
+            className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
+          >
+            <IconUndo size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={!canRedo}
+            title="Redo"
+            aria-label="Mobile Redo"
+            onClick={redo}
+            className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
+          >
+            <IconRedo size={14} />
           </button>
         </div>
       )}
@@ -2785,10 +3419,31 @@ export default function App() {
           type="button"
           title="Center Root Node"
           aria-label="Center Root Node"
-          onClick={() => centerOnNode(doc.rootId, 1)}
+          onClick={() => centerOnNode(effectiveDoc.rootId, 1)}
           className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]"
         >
           <IconCrosshair size={14} />
+        </button>
+
+        <button
+          type="button"
+          title={
+            hoistNodeId
+              ? 'Exit Branch Focus'
+              : 'Focus Into Selected Branch (Drill-Down)'
+          }
+          aria-label="Toggle Branch Focus"
+          disabled={!hoistNodeId && primarySelectedId === doc.rootId}
+          onClick={() =>
+            handleHoistNode(hoistNodeId ? null : primarySelectedId)
+          }
+          className={`p-1.5 rounded-lg transition-colors disabled:opacity-35 ${
+            hoistNodeId
+              ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]'
+          }`}
+        >
+          <IconFocusBranch size={14} />
         </button>
 
         <button
@@ -2807,6 +3462,96 @@ export default function App() {
           <span className="hidden sm:inline">{focusMode ? 'Exit Zen' : 'Focus'}</span>
         </button>
       </div>
+      )}
+
+      {/* Floating Multi-Select Batch Actions Bar */}
+      {!isLocked && !isPresenting && !editingNodeId && selectedIds.length >= 2 && (
+        <div
+          role="region"
+          aria-label="Batch Actions"
+          className="no-print fixed bottom-16 md:bottom-4 left-1/2 -translate-x-1/2 z-30 hud-panel rounded-2xl px-3 py-1.5 flex items-center gap-2 shadow-2xl max-w-[calc(100vw-24px)] overflow-x-auto"
+        >
+          <span className="text-[11px] font-semibold text-[var(--text-primary)] whitespace-nowrap tabular-nums">
+            {selectedIds.length} selected
+          </span>
+          <span className="h-4 w-px bg-[var(--border-panel)] shrink-0" />
+          <div className="flex items-center gap-1 shrink-0" aria-label="Batch Color">
+            {BRANCH_PALETTE.slice(0, 6).map((c) => (
+              <button
+                key={c}
+                type="button"
+                title={`Color ${c}`}
+                aria-label={`Apply color ${c} to selected`}
+                onClick={() => {
+                  setDoc(batchUpdateNodes(doc, selectedIds, { color: c }));
+                  notify(`Updated color for ${selectedIds.length} nodes`);
+                }}
+                className="w-4 h-4 rounded-full border border-black/20 hover:scale-110 transition-transform"
+                style={{ backgroundColor: c }}
+              />
+            ))}
+          </div>
+          <span className="h-4 w-px bg-[var(--border-panel)] shrink-0" />
+          <div className="flex items-center gap-1 shrink-0">
+            {([1, 2, 3] as PriorityLevel[]).map((p) => (
+              <button
+                key={p}
+                type="button"
+                aria-label={`Set Priority P${p} for selected`}
+                onClick={() => {
+                  setDoc(batchUpdateNodes(doc, selectedIds, { priority: p }));
+                  notify(`Set P${p} for ${selectedIds.length} nodes`);
+                }}
+                className="px-1.5 py-0.5 rounded-md text-[10px] font-bold border border-[var(--border-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)]"
+              >
+                P{p}
+              </button>
+            ))}
+          </div>
+          <span className="h-4 w-px bg-[var(--border-panel)] shrink-0" />
+          <button
+            type="button"
+            aria-label="Mark Selected Done"
+            onClick={() => {
+              setDoc(batchUpdateNodes(doc, selectedIds, { progress: 'done' }));
+              notify(`Marked ${selectedIds.length} nodes done`);
+            }}
+            className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25 whitespace-nowrap shrink-0"
+          >
+            Done
+          </button>
+          <button
+            type="button"
+            aria-label="Group Selected into Parent"
+            onClick={() => {
+              const { doc: next, newParentId } = groupNodesIntoParent(
+                doc,
+                selectedIds,
+                'Group'
+              );
+              if (newParentId) {
+                setDoc(next);
+                setSelectedIds([newParentId]);
+                setEditingNodeId(newParentId);
+                notify('Grouped selected nodes into parent');
+              } else {
+                notify('Select non-root nodes to group');
+              }
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-sky-500 text-white hover:bg-sky-400 whitespace-nowrap shrink-0"
+          >
+            <IconGroup size={12} />
+            <span>Group</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Clear Multi-Selection"
+            onClick={() => setSelectedIds([primarySelectedId])}
+            className="p-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            <IconClose size={12} />
+          </button>
+        </div>
       )}
 
       {/* BOTTOM-RIGHT HUD: Mini-Map */}
@@ -2876,6 +3621,7 @@ export default function App() {
         <OutlineSidebar
           doc={doc}
           selectedIds={selectedIds}
+          hierarchyNumbers={outlineNumbers}
           onClose={() => setOutlineOpen(false)}
           onSelectAndCenter={(id) => {
             setSelectedIds([id]);
@@ -2947,6 +3693,29 @@ export default function App() {
             setDoc(next);
             setSelectedIds([newNodeId]);
             notify(`Merged "${sourceMap.title}" as subtree`);
+          }}
+          onAddSummaryBracket={(parentId, startIdx, endIdx, label) => {
+            if (isLocked) {
+              notifyLocked();
+              return;
+            }
+            const { doc: next } = addSummaryBracket(
+              doc,
+              parentId,
+              startIdx,
+              endIdx,
+              label
+            );
+            setDoc(next);
+            notify('Added summary bracket');
+          }}
+          onDeleteSummaryBracket={(bracketId) => {
+            if (isLocked) {
+              notifyLocked();
+              return;
+            }
+            setDoc(deleteSummaryBracket(doc, bracketId));
+            notify('Removed summary bracket');
           }}
           onApplyStyleSiblings={(nodeId) => {
             if (isLocked) {
@@ -3041,6 +3810,41 @@ export default function App() {
         />
       )}
 
+      {timelineOpen && (
+        <TimelineModal
+          doc={doc}
+          readOnly={isLocked}
+          onUpdateNode={(nodeId, patch) => {
+            if (isLocked) {
+              notifyLocked();
+              return;
+            }
+            setDoc(updateNode(doc, nodeId, patch));
+          }}
+          onCycleProgress={(nodeId) => {
+            if (isLocked) {
+              notifyLocked();
+              return;
+            }
+            setDoc(cycleNodeProgress(doc, nodeId));
+          }}
+          onJumpToNode={(id) => {
+            setTimelineOpen(false);
+            handleJumpToNode(id);
+          }}
+          onClose={() => setTimelineOpen(false)}
+        />
+      )}
+
+      {flashcardsOpen && (
+        <FlashcardsModal
+          doc={doc}
+          selectedNodeId={primarySelectedId}
+          onFocusNode={handleJumpToNode}
+          onClose={() => setFlashcardsOpen(false)}
+        />
+      )}
+
       {notesDrawerOpen && selectedNode && (
         <NotesDrawer
           node={selectedNode}
@@ -3126,10 +3930,15 @@ export default function App() {
       {historyOpen && (
         <HistoryModal
           mapTitle={doc.title}
+          currentDoc={doc}
           snapshots={snapshots}
           onSaveSnapshot={handleSaveSnapshot}
           onRestoreSnapshot={handleRestoreSnapshot}
           onDeleteSnapshot={handleDeleteSnapshot}
+          onJumpToNode={(id) => {
+            setHistoryOpen(false);
+            handleJumpToNode(id);
+          }}
           onClose={() => setHistoryOpen(false)}
         />
       )}

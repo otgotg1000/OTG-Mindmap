@@ -7,27 +7,46 @@ import React, {
   useState,
 } from 'react';
 import {
+  CanvasPattern,
   InteractionMode,
   LayoutResult,
   MindMapDocument,
+  MindNode,
   NodeSize,
   PositionedNode,
+  SketchPoint,
+  SketchStroke,
   StickyNote,
   ThemeMode,
   ViewportState,
 } from '../types/mindmap';
 import { getThemePreset, hexToRgba } from '../engine/colors';
-import { computeCrossLinkGeometry } from '../engine/export';
-import { collectSubtreeIds, computeSubtreeProgress, isDescendant } from '../engine/treeOps';
+import { buildCurlyBracePath, computeCrossLinkGeometry } from '../engine/export';
+import { buildSmoothSketchPath } from '../engine/mathRender';
+import {
+  collectSubtreeIds,
+  computeSubtreeProgress,
+  formatDueStatus,
+  getEffectiveNodeProgress,
+  isDescendant,
+} from '../engine/treeOps';
 import {
   IconCheck,
   IconClose,
+  IconEraser,
   IconExternalLink,
   IconFlag,
+  IconHighlighter,
   IconIdea,
   IconMapLink,
+  IconMic,
+  IconMovePin,
   IconNote,
+  IconPen,
+  IconPlus,
   IconStar,
+  IconTrash,
+  IconUndo,
   IconWarning,
 } from './Icons';
 import { RichNodeText } from './RichNodeText';
@@ -36,6 +55,7 @@ interface CanvasViewportProps {
   doc: MindMapDocument;
   layout: LayoutResult;
   theme: ThemeMode;
+  canvasPattern?: CanvasPattern;
   viewport: ViewportState;
   onViewportChange: (vp: ViewportState) => void;
   selectedIds: string[];
@@ -45,13 +65,22 @@ interface CanvasViewportProps {
   focusMode: boolean;
   readOnly?: boolean;
   filterActiveIds?: Set<string> | null;
+  hierarchyNumbers?: Record<string, string>;
   linkingFromId: string | null;
   onSelectNodes: (ids: string[], crossLinkId?: string | null) => void;
   onStartEdit: (nodeId: string) => void;
   onCommitEdit: (nodeId: string, text: string) => void;
   onCancelEdit: () => void;
   onToggleCollapse: (nodeId: string) => void;
+  onToggleChecklistLine?: (nodeId: string, lineIndex: number) => void;
+  onMoveNodeOffset?: (nodeId: string, dx: number, dy: number) => void;
   onCycleProgress?: (nodeId: string) => void;
+  onQuickAddChild?: (parentId: string) => void;
+  onQuickUpdateNode?: (nodeId: string, patch: Partial<MindNode>) => void;
+  onQuickDeleteNode?: (nodeId: string) => void;
+  onAddSketchStroke?: (stroke: Omit<SketchStroke, 'id'>) => void;
+  onUndoSketchStroke?: () => void;
+  onClearSketches?: () => void;
   onOpenLinkedMap?: (mapId: string) => void;
   onUpdateStickyNote?: (
     stickyId: string,
@@ -67,6 +96,7 @@ interface CanvasViewportProps {
   ) => void;
   onCompleteCrossLink: (fromId: string, toId: string) => void;
   onOpenNoteInspector: (nodeId: string) => void;
+  onOpenVoiceInspector?: (nodeId: string) => void;
   onContextMenuNode: (nodeId: string, clientX: number, clientY: number) => void;
   onContextMenuCanvas: (clientX: number, clientY: number) => void;
   onMeasuredSizes: (sizes: Record<string, NodeSize>) => void;
@@ -75,11 +105,14 @@ interface CanvasViewportProps {
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 3.0;
 const STICKY_COLORS = ['#FEF08A', '#BAE6FD', '#BBF7D0', '#FBCFE8'];
+const QUICK_NODE_COLORS = ['#38BDF8', '#10B981', '#F59E0B', '#F43F5E'];
+const INK_COLORS = ['#F43F5E', '#38BDF8', '#10B981', '#F59E0B', '#A855F7'];
 
 export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   doc,
   layout,
   theme,
+  canvasPattern = 'dots',
   viewport,
   onViewportChange,
   selectedIds,
@@ -89,13 +122,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   focusMode,
   readOnly = false,
   filterActiveIds = null,
+  hierarchyNumbers,
   linkingFromId,
   onSelectNodes,
   onStartEdit,
   onCommitEdit,
   onCancelEdit,
   onToggleCollapse,
+  onToggleChecklistLine,
+  onMoveNodeOffset,
   onCycleProgress,
+  onQuickAddChild,
+  onQuickUpdateNode,
+  onQuickDeleteNode,
+  onAddSketchStroke,
+  onUndoSketchStroke,
+  onClearSketches,
   onOpenLinkedMap,
   onUpdateStickyNote,
   onDeleteStickyNote,
@@ -103,6 +145,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   onReparentNode,
   onCompleteCrossLink,
   onOpenNoteInspector,
+  onOpenVoiceInspector,
   onContextMenuNode,
   onContextMenuCanvas,
   onMeasuredSizes,
@@ -118,6 +161,12 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     null
   );
 
+  // Freehand ink brush states
+  const [drawTool, setDrawTool] = useState<'pen' | 'highlighter'>('pen');
+  const [drawColor, setDrawColor] = useState<string>('#38BDF8');
+  const [drawWidth, setDrawWidth] = useState<'thin' | 'bold'>('thin');
+  const [activeStroke, setActiveStroke] = useState<SketchPoint[] | null>(null);
+
   // Live drag states
   const [marquee, setMarquee] = useState<{
     startX: number;
@@ -128,6 +177,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   const [nodeDrag, setNodeDrag] = useState<{
     nodeId: string;
+    mode: 'reparent' | 'offset';
+    origDx: number;
+    origDy: number;
     startScreenX: number;
     startScreenY: number;
     currScreenX: number;
@@ -156,6 +208,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     origX: number;
     origY: number;
   } | null>(null);
+
+  const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const prevPinchRef = useRef<{ dist: number; midX: number; midY: number } | null>(
+    null
+  );
 
   const rafRef = useRef<number | null>(null);
   const pendingVpRef = useRef<ViewportState | null>(null);
@@ -212,7 +269,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   useLayoutEffect(() => {
     measureAllNodes();
-  }, [measureAllNodes, doc.nodes, doc.layoutMode, editingNodeId]);
+  }, [measureAllNodes, doc.nodes, doc.layoutMode, doc.autoNumbering, editingNodeId]);
 
   // Focus inline edit textarea when editingNodeId changes
   useEffect(() => {
@@ -390,6 +447,23 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (editingNodeId) return;
 
+    if (e.pointerType === 'touch') {
+      touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPointersRef.current.size === 2) {
+        const pts = Array.from(touchPointersRef.current.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+        prevPinchRef.current = {
+          dist,
+          midX: (pts[0].x + pts[1].x) / 2,
+          midY: (pts[0].y + pts[1].y) / 2,
+        };
+        setMarquee(null);
+        setNodeDrag(null);
+        panStateRef.current = null;
+        return;
+      }
+    }
+
     const isMiddle = e.button === 1;
     const isPanTrigger =
       isMiddle || spacePressed || (e.button === 0 && interactionMode === 'pan');
@@ -407,6 +481,16 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
+    if (e.button === 0 && interactionMode === 'draw' && !readOnly) {
+      e.preventDefault();
+      const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+      setActiveStroke([
+        { x: Number(wx.toFixed(1)), y: Number(wy.toFixed(1)) },
+      ]);
+      (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+      return;
+    }
+
     if (e.button === 0) {
       const { sx, sy } = screenToWorld(e.clientX, e.clientY);
       setMarquee({ startX: sx, startY: sy, currX: sx, currY: sy });
@@ -417,6 +501,38 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch' && touchPointersRef.current.has(e.pointerId)) {
+      touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPointersRef.current.size === 2 && prevPinchRef.current) {
+        const pts = Array.from(touchPointersRef.current.values());
+        const currDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+        const currMidX = (pts[0].x + pts[1].x) / 2;
+        const currMidY = (pts[0].y + pts[1].y) / 2;
+
+        const rect = containerRef.current?.getBoundingClientRect();
+        const sx = rect ? currMidX - rect.left : currMidX;
+        const sy = rect ? currMidY - rect.top : currMidY;
+        const prev = prevPinchRef.current;
+        const vp = vpRef.current;
+
+        const scaleFactor = currDist / Math.max(1, prev.dist);
+        const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, vp.zoom * scaleFactor));
+        const worldX = (sx - vp.x) / vp.zoom;
+        const worldY = (sy - vp.y) / vp.zoom;
+        const panDx = currMidX - prev.midX;
+        const panDy = currMidY - prev.midY;
+
+        scheduleViewportUpdate({
+          zoom: nextZoom,
+          x: sx - worldX * nextZoom + panDx,
+          y: sy - worldY * nextZoom + panDy,
+        });
+
+        prevPinchRef.current = { dist: currDist, midX: currMidX, midY: currMidY };
+        return;
+      }
+    }
+
     if (linkingFromId) {
       const { wx, wy } = screenToWorld(e.clientX, e.clientY);
       setCursorWorld({ x: wx, y: wy });
@@ -448,7 +564,19 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         e.clientX - nodeDrag.startScreenX,
         e.clientY - nodeDrag.startScreenY
       );
-      const active = nodeDrag.active || dist > 6;
+      const active = nodeDrag.active || dist > (nodeDrag.mode === 'offset' ? 3 : 6);
+      if (nodeDrag.mode === 'offset') {
+        setNodeDrag({
+          ...nodeDrag,
+          currScreenX: e.clientX,
+          currScreenY: e.clientY,
+          active,
+          dropTargetId: null,
+          dropPlacement: 'child',
+          sideHint: undefined,
+        });
+        return;
+      }
       const { wx, wy } = screenToWorld(e.clientX, e.clientY);
       const { targetId, placement, sideHint } = active
         ? findDropTarget(nodeDrag.nodeId, wx, wy)
@@ -465,6 +593,19 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
+    if (activeStroke) {
+      const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+      const last = activeStroke[activeStroke.length - 1];
+      if (!last || Math.hypot(wx - last.x, wy - last.y) >= 2.2) {
+        setActiveStroke((prev) =>
+          prev
+            ? [...prev, { x: Number(wx.toFixed(1)), y: Number(wy.toFixed(1)) }]
+            : null
+        );
+      }
+      return;
+    }
+
     if (marquee) {
       const { sx, sy } = screenToWorld(e.clientX, e.clientY);
       setMarquee({ ...marquee, currX: sx, currY: sy });
@@ -472,6 +613,38 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      touchPointersRef.current.delete(e.pointerId);
+      if (touchPointersRef.current.size < 2) {
+        prevPinchRef.current = null;
+      }
+    }
+
+    if (activeStroke) {
+      if (activeStroke.length >= 1) {
+        const strokeW =
+          drawTool === 'highlighter'
+            ? drawWidth === 'bold'
+              ? 22
+              : 14
+            : drawWidth === 'bold'
+            ? 5
+            : 2.6;
+        onAddSketchStroke?.({
+          tool: drawTool,
+          color: drawColor,
+          width: strokeW,
+          opacity: drawTool === 'highlighter' ? 0.35 : 0.95,
+          points: activeStroke,
+        });
+      }
+      setActiveStroke(null);
+      if ((e.currentTarget as HTMLDivElement).hasPointerCapture(e.pointerId)) {
+        (e.currentTarget as HTMLDivElement).releasePointerCapture(e.pointerId);
+      }
+      return;
+    }
+
     if (stickyDrag) {
       setStickyDrag(null);
       return;
@@ -486,7 +659,15 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
 
     if (nodeDrag) {
-      if (nodeDrag.active && nodeDrag.dropTargetId) {
+      if (nodeDrag.active && nodeDrag.mode === 'offset') {
+        const dxDelta = (nodeDrag.currScreenX - nodeDrag.startScreenX) / vpRef.current.zoom;
+        const dyDelta = (nodeDrag.currScreenY - nodeDrag.startScreenY) / vpRef.current.zoom;
+        onMoveNodeOffset?.(
+          nodeDrag.nodeId,
+          Math.round(nodeDrag.origDx + dxDelta),
+          Math.round(nodeDrag.origDy + dyDelta)
+        );
+      } else if (nodeDrag.active && nodeDrag.dropTargetId) {
         const targetNode = doc.nodes[nodeDrag.dropTargetId];
         if (
           nodeDrag.dropPlacement !== 'child' &&
@@ -751,17 +932,32 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     ? panStateRef.current?.active
       ? 'cursor-grabbing'
       : 'cursor-grab'
+    : interactionMode === 'draw' && !readOnly
+    ? 'cursor-crosshair'
+    : interactionMode === 'move'
+    ? nodeDrag?.active
+      ? 'cursor-grabbing'
+      : 'cursor-move'
     : linkingFromId
     ? 'cursor-crosshair'
     : 'cursor-default';
+
+  const bgImage =
+    canvasPattern === 'grid'
+      ? 'linear-gradient(to right, var(--dot-color) 1px, transparent 1px), linear-gradient(to bottom, var(--dot-color) 1px, transparent 1px)'
+      : canvasPattern === 'blank'
+      ? 'none'
+      : 'radial-gradient(var(--dot-color) 1.25px, transparent 1.25px)';
 
   return (
     <div
       ref={containerRef}
       data-testid="mindmap-canvas"
+      data-canvas-pattern={canvasPattern}
       onPointerDown={handleCanvasPointerDown}
       onPointerMove={handleCanvasPointerMove}
       onPointerUp={handleCanvasPointerUp}
+      onPointerCancel={handleCanvasPointerUp}
       onContextMenu={(e) => {
         if (editingNodeId) return;
         e.preventDefault();
@@ -770,7 +966,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       className={`print-canvas-root relative w-full h-full overflow-hidden select-none touch-none ${cursorClass}`}
       style={{
         backgroundColor: 'var(--bg-canvas)',
-        backgroundImage: 'radial-gradient(var(--dot-color) 1.25px, transparent 1.25px)',
+        backgroundImage: bgImage,
         backgroundSize: `${24 * viewport.zoom}px ${24 * viewport.zoom}px`,
         backgroundPosition: `${viewport.x}px ${viewport.y}px`,
       }}
@@ -964,6 +1160,85 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               />
             </g>
           )}
+          {/* Summary Brackets ({ grouping) */}
+          {(layout.summaryBrackets || []).map((sb) => {
+            const dimmed =
+              activeHighlightIds && !activeHighlightIds.has(sb.parentId);
+            const braceD = buildCurlyBracePath(sb);
+            const labelText = sb.label.trim() || 'Summary';
+            const boxW = Math.max(66, labelText.length * 7 + 18);
+            const boxX = sb.side === 'left' ? sb.labelX - boxW : sb.labelX;
+            return (
+              <g
+                key={sb.id}
+                data-summary-bracket={sb.id}
+                style={{ opacity: dimmed ? 0.16 : 1 }}
+                className="pointer-events-auto cursor-pointer"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onSelectNodes([sb.parentId], null);
+                }}
+              >
+                <path
+                  d={braceD}
+                  fill="none"
+                  stroke={sb.color}
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                />
+                <rect
+                  x={boxX}
+                  y={sb.labelY - 12}
+                  width={boxW}
+                  height={24}
+                  rx={7}
+                  fill={themePreset.nodeBg}
+                  stroke={sb.color}
+                  strokeWidth={1.25}
+                />
+                <text
+                  x={boxX + boxW / 2}
+                  y={sb.labelY + 4}
+                  textAnchor="middle"
+                  fontSize={11}
+                  fontWeight={600}
+                  fill={themePreset.textPrimary}
+                >
+                  {labelText}
+                </text>
+              </g>
+            );
+          })}
+          {/* Highlighter ink strokes rendered cleanly behind nodes */}
+          {(doc.sketches || []).map((sk) => {
+            if (sk.tool !== 'highlighter') return null;
+            const d = buildSmoothSketchPath(sk.points);
+            if (!d) return null;
+            return (
+              <path
+                key={sk.id}
+                data-sketch-id={sk.id}
+                d={d}
+                fill="none"
+                stroke={sk.color}
+                strokeWidth={sk.width}
+                strokeOpacity={sk.opacity ?? 0.35}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            );
+          })}
+          {activeStroke && drawTool === 'highlighter' && (
+            <path
+              d={buildSmoothSketchPath(activeStroke)}
+              fill="none"
+              stroke={drawColor}
+              strokeWidth={drawWidth === 'bold' ? 22 : 14}
+              strokeOpacity={0.35}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
         </svg>
 
         {/* DOM Layer: Nodes */}
@@ -976,12 +1251,28 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           const isDropTarget =
             nodeDrag?.dropTargetId === id && nodeDrag?.dropPlacement === 'child';
           const isLinkSource = linkingFromId === id;
-          const rollup = !p.node.progress
+          const effectiveProgress = getEffectiveNodeProgress(doc, id);
+          const rollup = !effectiveProgress
             ? computeSubtreeProgress(doc.nodes, id)
+            : null;
+          const dueStatus = p.node.dueDate
+            ? formatDueStatus(p.node.dueDate, effectiveProgress)
             : null;
           const dimmed = activeHighlightIds && !activeHighlightIds.has(id);
           const shape = p.node.shape || (isRoot ? 'pill' : 'rect');
           const hasChildren = p.node.childrenIds.length > 0;
+          const isOutline = p.node.variant === 'outline' && !isRoot;
+          const fontSizeClass = isRoot
+            ? p.node.fontSize === 'lg'
+              ? 'text-[18px] font-bold'
+              : p.node.fontSize === 'sm'
+              ? 'text-[13px] font-bold'
+              : 'text-[15px] font-bold'
+            : p.node.fontSize === 'lg'
+            ? 'text-[15.5px] font-semibold'
+            : p.node.fontSize === 'sm'
+            ? 'text-[11.5px] font-medium'
+            : 'text-[13px] font-medium';
 
           const shapeClasses =
             shape === 'pill'
@@ -1003,6 +1294,19 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
           const foldVertClass = p.side === 'down' ? '' : 'top-1/2 -translate-y-1/2';
 
+          const isLiveOffsetDrag =
+            nodeDrag?.active &&
+            nodeDrag.mode === 'offset' &&
+            nodeDrag.nodeId === id;
+          const liveOffsetDx = isLiveOffsetDrag
+            ? Math.round((nodeDrag.currScreenX - nodeDrag.startScreenX) / viewport.zoom)
+            : 0;
+          const liveOffsetDy = isLiveOffsetDrag
+            ? Math.round((nodeDrag.currScreenY - nodeDrag.startScreenY) / viewport.zoom)
+            : 0;
+          const isPinned =
+            Math.abs(p.node.dx || 0) > 1 || Math.abs(p.node.dy || 0) > 1;
+
           return (
             <div
               key={id}
@@ -1011,13 +1315,28 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               }}
               data-node-id={id}
               data-selected={isSelected ? 'true' : 'false'}
+              data-pinned={isPinned ? 'true' : 'false'}
               onPointerDown={(e) => {
                 if (isEditing) {
                   e.stopPropagation();
                   return;
                 }
-                if (spacePressed || interactionMode === 'pan' || e.button === 1) {
-                  return; // Let canvas handle panning
+                if (
+                  spacePressed ||
+                  interactionMode === 'pan' ||
+                  interactionMode === 'draw' ||
+                  e.button === 1
+                ) {
+                  return; // Let canvas handle panning or freehand drawing
+                }
+                if (e.pointerType === 'touch') {
+                  touchPointersRef.current.set(e.pointerId, {
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                  if (touchPointersRef.current.size >= 2) {
+                    return; // Let 2-finger pinch-zoom handle it cleanly
+                  }
                 }
                 e.stopPropagation();
 
@@ -1040,9 +1359,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                   onSelectNodes([id], null);
                 }
 
-                if (!isRoot && e.button === 0 && !readOnly) {
+                const isOffsetMode = interactionMode === 'move' || e.altKey;
+                if ((!isRoot || isOffsetMode) && e.button === 0 && !readOnly) {
                   setNodeDrag({
                     nodeId: id,
+                    mode: isOffsetMode ? 'offset' : 'reparent',
+                    origDx: p.node.dx || 0,
+                    origDy: p.node.dy || 0,
                     startScreenX: e.clientX,
                     startScreenY: e.clientY,
                     currScreenX: e.clientX,
@@ -1069,8 +1392,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               style={{
                 left: `${p.x}px`,
                 top: `${p.y}px`,
+                transform: isLiveOffsetDrag
+                  ? `translate3d(${liveOffsetDx}px, ${liveOffsetDy}px, 0)`
+                  : undefined,
                 minWidth: isRoot ? '132px' : '84px',
-                maxWidth: isRoot ? '290px' : '260px',
+                maxWidth: isRoot ? '310px' : '280px',
                 borderColor: isSelected
                   ? themePreset.accent
                   : isDropTarget
@@ -1081,9 +1407,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                     ? 'transparent'
                     : isRoot
                     ? 'var(--node-root-bg)'
+                    : isOutline
+                    ? hexToRgba(p.branchColor, isDark ? 0.11 : 0.08)
                     : 'var(--node-bg)',
                 color: isRoot ? 'var(--node-root-text)' : 'var(--text-primary)',
-                opacity: dimmed ? 0.16 : nodeDrag?.active && nodeDrag.nodeId === id ? 0.45 : 1,
+                opacity: dimmed
+                  ? 0.16
+                  : nodeDrag?.active && nodeDrag.nodeId === id && nodeDrag.mode === 'reparent'
+                  ? 0.45
+                  : isLiveOffsetDrag
+                  ? 0.92
+                  : 1,
                 boxShadow: isDropTarget
                   ? `0 0 0 3px ${hexToRgba(p.branchColor, 0.35)}`
                   : isSelected
@@ -1094,10 +1428,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               }}
               className={`group absolute w-max flex flex-col items-center justify-center gap-1.5 transition-opacity duration-150 ${
                 isRoot
-                  ? 'px-5 py-2.5 text-[15px] font-bold border-2 shadow-md'
+                  ? `px-5 py-2.5 ${fontSizeClass} border-2 shadow-md`
                   : shape === 'diamond'
-                  ? 'px-4 py-2.5 text-[13px] font-medium border-[1.75px] shadow-sm'
-                  : 'px-3.5 py-1.5 text-[13px] font-medium border-[1.75px] shadow-sm'
+                  ? `px-4 py-2.5 ${fontSizeClass} border-[1.75px] shadow-sm`
+                  : `px-3.5 py-1.5 ${fontSizeClass} border-[1.75px] shadow-sm`
               } ${shapeClasses} ${isEditing ? 'z-30' : isSelected ? 'z-20' : 'z-10'}`}
             >
               {p.node.image && (
@@ -1125,6 +1459,18 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               {/* Badges & Markers */}
               {!isEditing && (
                 <>
+                  {doc.autoNumbering && hierarchyNumbers?.[id] && (
+                    <span
+                      data-node-number={hierarchyNumbers[id]}
+                      className={`px-1 py-0.5 rounded text-[10px] font-bold tabular-nums leading-none shrink-0 ${
+                        isRoot
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-500/15 text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {hierarchyNumbers[id]}
+                    </span>
+                  )}
                   {p.node.emoji && (
                     <span className="text-sm leading-none shrink-0">
                       {p.node.emoji}
@@ -1143,7 +1489,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                       P{p.node.priority}
                     </span>
                   )}
-                  {renderProgress(p.node.progress, id)}
+                  {renderProgress(effectiveProgress, id)}
                   {rollup && (
                     <span
                       title={`Subtree progress: ${rollup.completedTasks}/${rollup.totalTasks} tasks done (${rollup.percent}%)`}
@@ -1180,11 +1526,36 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               ) : (
                 <div className="min-w-0 max-w-full shrink flex flex-col items-center gap-0.5 text-center break-words [overflow-wrap:anywhere]">
                   <div className="w-full min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
-                    <RichNodeText text={p.node.text} isRoot={isRoot} />
+                    <RichNodeText
+                      text={p.node.text}
+                      isRoot={isRoot}
+                      readOnly={readOnly || isEditing}
+                      onToggleChecklistLine={(lineIdx) =>
+                        onToggleChecklistLine?.(id, lineIdx)
+                      }
+                    />
                   </div>
-                  {p.node.tags && p.node.tags.length > 0 && (
+                  {((p.node.tags && p.node.tags.length > 0) || dueStatus) && (
                     <div className="no-print flex flex-wrap items-center justify-center gap-1.5 max-w-full pt-0.5">
-                      {p.node.tags.map((tag) => (
+                      {dueStatus && (
+                        <span
+                          title={`Due: ${p.node.dueDate}`}
+                          className={`text-[10px] font-semibold tabular-nums leading-none ${
+                            dueStatus.tone === 'overdue'
+                              ? 'text-rose-400'
+                              : dueStatus.tone === 'today'
+                              ? 'text-amber-400'
+                              : dueStatus.tone === 'done'
+                              ? 'text-emerald-400 line-through'
+                              : dueStatus.tone === 'soon'
+                              ? 'text-sky-400'
+                              : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {dueStatus.label}
+                        </span>
+                      )}
+                      {(p.node.tags || []).map((tag) => (
                         <button
                           key={tag}
                           type="button"
@@ -1209,7 +1580,37 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                 </div>
               )}
 
-              {/* Note & Hyperlink affordances */}
+              {/* Voice Memo, Pinned Position, Note & Hyperlink affordances */}
+              {!isEditing && p.node.audioNote && (
+                <button
+                  type="button"
+                  title="Listen to voice memo"
+                  aria-label={`Open voice memo for ${p.node.text}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onOpenVoiceInspector) {
+                      onOpenVoiceInspector(id);
+                    } else {
+                      onOpenNoteInspector(id);
+                    }
+                  }}
+                  className="no-print p-0.5 rounded text-rose-400 hover:text-rose-300 transition-colors shrink-0"
+                >
+                  <IconMic size={12} />
+                </button>
+              )}
+
+              {!isEditing && isPinned && (
+                <span
+                  title={`Pinned offset (${p.node.dx || 0}, ${p.node.dy || 0})`}
+                  className="no-print p-0.5 rounded text-amber-400 shrink-0"
+                  aria-label="Manually pinned position"
+                >
+                  <IconMovePin size={11} />
+                </span>
+              )}
+
               {!isEditing && p.node.notes?.trim() && (
                 <button
                   type="button"
@@ -1342,6 +1743,37 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               </g>
             );
           })}
+
+          {/* Pen ink strokes rendered crisp above nodes */}
+          {(doc.sketches || []).map((sk) => {
+            if (sk.tool !== 'pen') return null;
+            const d = buildSmoothSketchPath(sk.points);
+            if (!d) return null;
+            return (
+              <path
+                key={sk.id}
+                data-sketch-id={sk.id}
+                d={d}
+                fill="none"
+                stroke={sk.color}
+                strokeWidth={sk.width}
+                strokeOpacity={sk.opacity ?? 0.95}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            );
+          })}
+          {activeStroke && drawTool === 'pen' && (
+            <path
+              d={buildSmoothSketchPath(activeStroke)}
+              fill="none"
+              stroke={drawColor}
+              strokeWidth={drawWidth === 'bold' ? 5 : 2.6}
+              strokeOpacity={0.95}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
         </svg>
 
         {/* World-Space Floating Sticky Notes */}
@@ -1438,8 +1870,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         />
       )}
 
-      {/* Floating Dragged Node Ghost */}
-      {nodeDrag?.active && (
+      {/* Floating Dragged Node Ghost (reparent mode only) */}
+      {nodeDrag?.active && nodeDrag.mode === 'reparent' && (
         <div
           className="pointer-events-none fixed z-50 px-3 py-1.5 rounded-lg border border-sky-400 bg-[var(--bg-panel-solid)] text-xs font-semibold shadow-xl opacity-90"
           style={{
@@ -1448,6 +1880,209 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           }}
         >
           {doc.nodes[nodeDrag.nodeId]?.text.split('\n')[0] || 'Moving node'}
+        </div>
+      )}
+
+      {/* Floating Quick-Action Mini-Toolbar Above Single Selected Node */}
+      {!readOnly &&
+        !editingNodeId &&
+        interactionMode === 'select' &&
+        !linkingFromId &&
+        !nodeDrag?.active &&
+        selectedIds.length === 1 &&
+        (() => {
+          const selId = selectedIds[0];
+          const p = layout.positionedNodes[selId];
+          if (!p) return null;
+          const isRoot = selId === doc.rootId;
+          const isDone = p.node.progress === 'done';
+          const isPinned =
+            Math.abs(p.node.dx || 0) > 1 || Math.abs(p.node.dy || 0) > 1;
+          const rawLeft = p.cx * viewport.zoom + viewport.x;
+          const topAbove = p.y * viewport.zoom + viewport.y - 44;
+          const topBelow = (p.y + p.height) * viewport.zoom + viewport.y + 8;
+          const resolvedTop = topAbove >= 62 ? topAbove : topBelow;
+          return (
+            <div
+              role="toolbar"
+              aria-label="Node quick actions"
+              data-testid="node-quick-bar"
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{
+                left: `${rawLeft}px`,
+                top: `${resolvedTop}px`,
+                transform: 'translateX(-50%)',
+              }}
+              className="no-print absolute z-30 flex items-center gap-1 px-1.5 py-1 rounded-xl hud-panel shadow-xl"
+            >
+              {onQuickAddChild && (
+                <button
+                  type="button"
+                  title="Add child topic (Tab)"
+                  aria-label="Quick add child"
+                  onClick={() => onQuickAddChild(selId)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)] transition-colors whitespace-nowrap"
+                >
+                  <IconPlus size={12} />
+                  <span>Child</span>
+                </button>
+              )}
+              {onQuickUpdateNode && (
+                <>
+                  <div className="w-px h-3.5 bg-[var(--border-panel)]" />
+                  <div className="flex items-center gap-1 px-1">
+                    {QUICK_NODE_COLORS.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        aria-label={`Set color ${hex}`}
+                        onClick={() => onQuickUpdateNode(selId, { color: hex })}
+                        style={{ backgroundColor: hex }}
+                        className={`w-3.5 h-3.5 rounded-full transition-transform hover:scale-115 ${
+                          p.node.color === hex
+                            ? 'ring-2 ring-white/90 scale-110'
+                            : ''
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <div className="w-px h-3.5 bg-[var(--border-panel)]" />
+                  <button
+                    type="button"
+                    title={isDone ? 'Clear Done' : 'Mark Done'}
+                    aria-label="Quick toggle done"
+                    onClick={() =>
+                      onQuickUpdateNode(selId, {
+                        progress: isDone ? undefined : 'done',
+                      })
+                    }
+                    className={`p-1.5 rounded-lg transition-colors ${
+                      isDone
+                        ? 'bg-emerald-500/20 text-emerald-400'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel-hover)] hover:text-emerald-400'
+                    }`}
+                  >
+                    <IconCheck size={12} />
+                  </button>
+                </>
+              )}
+              {isPinned && onMoveNodeOffset && (
+                <button
+                  type="button"
+                  title="Reset manual pin position"
+                  aria-label="Unpin node position"
+                  onClick={() => onMoveNodeOffset(selId, 0, 0)}
+                  className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-500/15 transition-colors"
+                >
+                  <IconMovePin size={12} />
+                </button>
+              )}
+              {!isRoot && onQuickDeleteNode && (
+                <button
+                  type="button"
+                  title="Delete topic (Del)"
+                  aria-label="Quick delete node"
+                  onClick={() => onQuickDeleteNode(selId)}
+                  className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-rose-500/15 hover:text-rose-400 transition-colors"
+                >
+                  <IconTrash size={12} />
+                </button>
+              )}
+            </div>
+          );
+        })()}
+
+      {/* Floating Freehand Draw Brush Toolbar */}
+      {!readOnly && interactionMode === 'draw' && (
+        <div
+          role="toolbar"
+          aria-label="Drawing brush options"
+          data-testid="draw-brush-bar"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="no-print fixed top-16 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl hud-panel shadow-xl max-w-[calc(100vw-24px)] overflow-x-auto"
+        >
+          <button
+            type="button"
+            onClick={() => setDrawTool('pen')}
+            aria-label="Pen brush"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              drawTool === 'pen'
+                ? 'bg-sky-500 text-white'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel-hover)]'
+            }`}
+          >
+            <IconPen size={13} />
+            <span>Pen</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setDrawTool('highlighter')}
+            aria-label="Highlighter brush"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              drawTool === 'highlighter'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel-hover)]'
+            }`}
+          >
+            <IconHighlighter size={13} />
+            <span>Highlight</span>
+          </button>
+
+          <div className="w-px h-4 bg-[var(--border-panel)]" />
+
+          <div className="flex items-center gap-1">
+            {INK_COLORS.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                aria-label={`Ink color ${hex}`}
+                onClick={() => setDrawColor(hex)}
+                style={{ backgroundColor: hex }}
+                className={`w-4 h-4 rounded-full transition-transform hover:scale-110 shrink-0 ${
+                  drawColor === hex
+                    ? 'ring-2 ring-white scale-110'
+                    : 'opacity-80'
+                }`}
+              />
+            ))}
+          </div>
+
+          <div className="w-px h-4 bg-[var(--border-panel)]" />
+
+          <button
+            type="button"
+            onClick={() =>
+              setDrawWidth((w) => (w === 'thin' ? 'bold' : 'thin'))
+            }
+            aria-label="Toggle stroke thickness"
+            className="px-2 py-1 rounded-lg text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)] whitespace-nowrap"
+          >
+            {drawWidth === 'thin' ? 'Thin' : 'Bold'}
+          </button>
+
+          {(doc.sketches?.length || 0) > 0 && (
+            <>
+              <div className="w-px h-4 bg-[var(--border-panel)]" />
+              <button
+                type="button"
+                aria-label="Undo ink stroke"
+                onClick={() => onUndoSketchStroke?.()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel-hover)] whitespace-nowrap"
+              >
+                <IconUndo size={12} />
+                <span>Undo Ink</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Clear all ink"
+                onClick={() => onClearSketches?.()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-rose-400 hover:bg-rose-500/15 whitespace-nowrap"
+              >
+                <IconEraser size={12} />
+                <span>Clear</span>
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
