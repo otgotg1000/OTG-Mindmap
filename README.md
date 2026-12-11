@@ -2,6 +2,8 @@
 
 **OTG Mindmap** is an offline-first, zero-backend browser mind mapping studio built with React, TypeScript, Tailwind CSS, IndexedDB, and PWA caching. Everything runs locally in your browser—no accounts, tracking, or external servers required.
 
+![OTG Mindmap UI](./docs/screenshot.png)
+
 ## Key Features
 
 - **Infinite Vector Canvas & Auto-Layouts**
